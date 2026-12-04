@@ -1,34 +1,35 @@
 name: Coleta semanal do Focus
 
-# Segunda a quarta: baixa o PDF, extrai o texto, sincroniza o histórico com a
-# API de Expectativas do BCB e regenera o dashboard.
+# Baixa o PDF, extrai o texto, sincroniza o histórico com a API de
+# Expectativas do BCB e regenera o dashboard.
 #
-# Mudança em relação à versão anterior: o **PDF não é mais commitado**. Ele vira
-# artifact do workflow (90 dias de retenção). O repositório passou a versionar
-# apenas o .txt (12 KB contra 780 KB por edição) e o histórico estruturado.
+# O PDF não é commitado: vira artifact do workflow (90 dias de retenção). O
+# repositório versiona só o .txt (12 KB contra 780 KB por edição) e o
+# histórico estruturado.
 #
-# Feriado nacional de segunda: o BCB não publica nesse dia, então o primeiro
-# passo (`python -m focus feriado`) decide se hoje é o dia certo de rodar. Por
-# isso o agendamento cobre segunda a quarta — para a cadeia ter a chance de
-# escorregar para o dia útil seguinte em vez de só pular a semana inteira —
-# e todo passo de trabalho fica condicionado ao resultado dessa checagem. Ver
-# `focus.feriados.dia_de_execucao` e `CLAUDE.md`.
+# SEM PORTÃO DE CALENDÁRIO — decisão de 04/12/2026 (ver CLAUDE.md, ADR-10)
+# ------------------------------------------------------------------------
+# Até então o primeiro passo perguntava "hoje é o dia de rodar?" (segunda, ou
+# o primeiro dia útil depois de uma segunda de feriado) e pulava tudo quando
+# a resposta era não. Na semana de 30/11 o agendador do GitHub atrasou as três
+# execuções em 13 a 27 horas; cada uma começou num dia que, pela data do
+# runner (UTC), já não era "o dia", e as três pularam com status verde. A
+# edição de 27/11 nunca foi coletada.
+#
+# A coleta é barata e idempotente: baixar de novo a edição que já temos não
+# muda nenhum arquivo versionado. Então ela tenta sempre, todo dia útil, e
+# só commita quando o texto ou o histórico mudam. Quem decide se há trabalho
+# para o resumo e o envio é o ESTADO (`python -m focus pendente`), não o dia.
+# Feriado, atraso do BCB e atraso do agendador deixam de precisar de modelo:
+# a primeira execução depois da publicação, qualquer que seja, pega a edição.
 
 on:
   schedule:
-    - cron: "15 12 * * 1-3"   # 09h15 BRT, segunda a quarta
+    # Segunda a sexta. Rodar mais vezes não custa nada (execução sem edição
+    # nova não commita), e cada dia a mais é uma chance de sobreviver a um
+    # atraso do agendador ou a uma publicação fora do dia habitual.
+    - cron: "15 12 * * 1-5"   # 09h15 BRT
   workflow_dispatch:
-    inputs:
-      # Os outros dois elos da cadeia já tinham este input; a coleta não. Sem
-      # ele, disparar este workflow à mão fora de segunda/terça/quarta de
-      # execução não fazia nada — o passo de feriado pulava tudo, e o runbook
-      # do CLAUDE.md ("dispare focus-semanal manualmente") era letra morta.
-      ignorar_feriado:
-        description: >-
-          Ignorar verificacao de feriado e forcar a coleta e o dashboard.
-          Use para re-execucoes manuais de recuperacao.
-        type: boolean
-        default: false
 
 permissions:
   contents: write
@@ -51,24 +52,10 @@ jobs:
       - name: Instalar dependências
         run: pip install -r requirements.txt
 
-      - name: Verificar se hoje é dia de rodar a rotina
-        id: feriado
-        run: |
-          if [ "${{ inputs.ignorar_feriado }}" = "true" ]; then
-            echo "deve_executar=true" >> "$GITHUB_OUTPUT"
-            echo "[ok] ignorar_feriado=true -- coleta forcada via workflow_dispatch."
-          elif python -m focus feriado; then
-            echo "deve_executar=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "deve_executar=false" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Baixar e extrair o boletim
-        if: steps.feriado.outputs.deve_executar == 'true'
         run: python -m focus baixar
 
       - name: Arquivar o PDF como artifact
-        if: steps.feriado.outputs.deve_executar == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: focus-pdf-${{ github.run_number }}
@@ -81,26 +68,35 @@ jobs:
       # parser do PDF entra como reserva. O passo seguinte registra qual fonte
       # alimentou o histórico.
       - name: Sincronizar o histórico de expectativas
-        if: steps.feriado.outputs.deve_executar == 'true'
         run: python -m focus sincronizar
 
       - name: Gerar o dashboard
-        if: steps.feriado.outputs.deve_executar == 'true'
         run: python -m focus dashboard
 
       - name: Verificar a saúde do pipeline
-        if: steps.feriado.outputs.deve_executar == 'true'
         id: verificar
         continue-on-error: true
         run: python -m focus verificar
 
+      # O dashboard traz "Gerado em <data>" e por isso muda a cada execução.
+      # Commitá-lo por causa só dessa data daria um commit por dia útil sem
+      # informação nenhuma. Ele entra quando há dado novo OU quando o painel
+      # mudou em outra coisa além da data — o caso que importa é o selo de
+      # atraso: se a edição esperada não chegou, o painel público precisa
+      # passar a dizer isso mesmo sem dado novo.
       - name: Commitar texto, histórico e dashboard
-        if: steps.feriado.outputs.deve_executar == 'true'
         run: |
           git config user.name  "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add data/focus_*.txt data/history/ docs/
-          git diff --staged --quiet || git commit -m "chore: focus $(date +%Y-%m-%d)"
+          git add data/focus_*.txt data/history/
+          sem_data() { sed -E 's#Gerado em [0-9]{2}/[0-9]{2}/[0-9]{4}##g'; }
+          if git diff --staged --quiet && \
+             cmp -s <(git show HEAD:docs/index.html | sem_data) <(sem_data < docs/index.html); then
+            echo "[em dia] Nenhuma edição nova e nenhuma mudança no painel. Nada a commitar."
+            exit 0
+          fi
+          git add docs/
+          git commit -m "chore: focus $(date +%Y-%m-%d)"
           git push
 
       - name: Notificar falha por e-mail
@@ -116,7 +112,7 @@ jobs:
           from: Boletim Focus <${{ secrets.FOCUS_SMTP_USER }}>
           subject: "⚠️ Coleta do Focus falhou (run ${{ github.run_number }})"
           body: |
-            A coleta semanal do Boletim Focus falhou. A rotina de resumo de
-            segunda-feira não vai encontrar dados novos.
+            A coleta do Boletim Focus falhou. O resumo e o envio não vão
+            encontrar dados novos até a próxima coleta bem-sucedida.
 
             Log: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
