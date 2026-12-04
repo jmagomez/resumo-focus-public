@@ -11,7 +11,7 @@ e-mail.
 ## Como funciona
 
 ```
-segunda-feira, 09h15 BRT
+seg–sex, 09h15 BRT — trabalha só quando há edição nova
           │
           ├─► API de Expectativas (Olinda)  ──┐   fonte primária:
           │   mediana · média · desvio-padrão │   estruturada, com dispersão
@@ -51,11 +51,13 @@ contribui com interpretação — resumo executivo e hipóteses para as revisõe
 ```bash
 pip install -r requirements.txt
 
-python -m focus feriado       # hoje é feriado nacional? (os workflows pulam a rotina)
+python -m focus pendente resumo   # a edição mais recente ainda não tem prosa? (0 = sim)
+python -m focus pendente envio    # tem prosa e ainda não foi enviada? (0 = sim)
 python -m focus baixar        # PDF do BCB → data/, e extrai o .txt
 python -m focus sincronizar   # API (+ PDF como reserva) → data/history/
 python -m focus dashboard     # histórico → docs/index.html
 python -m focus email --dry-run
+python -m focus email             # recusa reenviar edição já enviada (use --reenviar)
 python -m focus verificar     # diagnóstico: o pipeline está entregando?
 ```
 
@@ -93,7 +95,7 @@ src/focus/
   report.py      HTML do e-mail
   mail.py        envio via SMTP
   calendario.py  "a edição é a mais recente que já deveria existir?"
-  feriados.py    feriados nacionais do Brasil — quando a rotina pula
+  feriados.py    feriados nacionais do Brasil (consulta; os workflows não usam)
   cli.py         `python -m focus ...`
 
 data/
@@ -145,17 +147,29 @@ Nenhum endereço ou credencial aparece no código ou nos arquivos do repositóri
 
 | Workflow | Quando | O que faz |
 |---|---|---|
-| `focus-semanal` | segunda, 09h15 BRT | baixa, extrai, sincroniza, gera o dashboard e commita |
-| `focus-resumo` | ao fim de `focus-semanal` | agente escreve a prosa da semana (`output/focus/*.md`) |
-| `focus-enviar` | ao fim de `focus-resumo` | monta o HTML e envia o e-mail |
+| `focus-semanal` | seg–sex, 09h15 BRT | baixa, extrai, sincroniza, gera o dashboard; commita só se houver dado novo |
+| `focus-resumo` | ao fim de `focus-semanal` | se a edição mais recente não tem prosa, o agente a escreve (`output/focus/*.md`) |
+| `focus-enviar` | ao fim de `focus-resumo` | se a edição tem prosa e não foi enviada, monta o HTML e envia |
 | `focus-vigia` | diariamente, 12h BRT | verifica se o pipeline está **entregando** e avisa quando para |
 | `ci` | push, PR e semanalmente | ruff (bloqueante), pytest e contrato da API |
-| `pages` | push em `docs/` | publica o dashboard |
+| `pages` | ao fim de `focus-semanal` e push em `docs/` | publica o dashboard |
 
-Os três primeiros da cadeia pulam o próprio trabalho, sem falhar, quando o
-dia é feriado nacional no Brasil (`python -m focus feriado`, `focus.feriados`)
-— o BCB não publica nesses dias, e processar dado velho só arriscaria
-reenviar o e-mail da semana anterior.
+**A cadeia decide pelo estado do repositório, não pelo calendário.** A coleta
+tenta todo dia útil e só commita quando sai edição nova; o resumo só roda se a
+edição mais recente ainda não tem prosa; o envio, se ela tem prosa e ainda não
+tem `output/focus/focus_<data>.html` — que é a chave de idempotência do e-mail.
+Feriado, atraso do BCB e atraso do agendador do GitHub recebem o mesmo
+tratamento: a primeira execução depois da publicação faz o trabalho, as demais
+respondem `[em dia]`.
+
+Até dezembro de 2026 a cadeia perguntava "hoje é o dia de rodar?". Na semana
+de 30/11 o GitHub atrasou as três execuções agendadas em 13 a 27 horas, cada
+uma caiu num dia que "não era o dia", e a edição de 27/11 não foi coletada —
+nem painel, nem e-mail — até o vigia acusar. Detalhes no `CLAUDE.md` (ADR-10).
+
+**Recuperação:** Actions → *Coleta semanal do Focus* → *Run workflow*, em
+qualquer dia e sem inputs. A cadeia faz só o que estiver pendente e não
+duplica e-mail.
 
 O `focus-vigia` existe por um motivo específico: entre 31/07 e 11/09 de 2026 o
 repositório continuou baixando PDFs toda semana e não publicou nenhum resumo.

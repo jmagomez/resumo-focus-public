@@ -13,13 +13,13 @@ name: Resumo do Focus
 # GITHUB_TOKEN padrão, e o GitHub não dispara workflows a partir de eventos
 # gerados por esse token.
 #
-# `workflow_run` dispara na CONCLUSÃO da "Coleta semanal do Focus", não só
-# quando ela de fato coletou algo novo -- inclusive numa segunda de feriado
-# nacional em que ela pulou o próprio trabalho de propósito (ver
-# `focus-semanal.yml` e `focus.feriados`). Por isso este workflow faz a
-# mesma checagem por conta própria, como primeiro passo de trabalho: sem
-# ela, ele escreveria uma prosa nova sobre dado que não mudou, e a cadeia
-# reenviaria o boletim da semana anterior.
+# `workflow_run` dispara na CONCLUSÃO da "Coleta semanal do Focus", tenha
+# ela trazido edição nova ou não -- e a coleta agora roda todo dia útil. Por
+# isso o primeiro passo pergunta ao ESTADO se há trabalho
+# (`focus pendente resumo`: a edição mais recente do histórico ainda não tem
+# prosa?). Até 04/12/2026 a pergunta era ao calendário ("hoje é segunda?"),
+# e um atraso de 13 a 27 horas do agendador fez a cadeia pular a semana
+# inteira com status verde. Ver CLAUDE.md, ADR-10.
 
 on:
   workflow_run:
@@ -27,10 +27,10 @@ on:
     types: [completed]
   workflow_dispatch:
     inputs:
-      ignorar_feriado:
+      forcar:
         description: >-
-          Ignorar verificacao de feriado e forcar geracao da prosa.
-          Use para re-execucoes manuais de recuperacao.
+          Reescrever a prosa da edicao mais recente mesmo que ela ja exista.
+          Sem isto, o workflow so escreve prosa para edicao que ainda nao tem.
         type: boolean
         default: false
 
@@ -50,7 +50,10 @@ jobs:
       github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     steps:
+      # Ponta do main no momento em que o job roda, não o commit do evento.
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
 
       - uses: actions/setup-python@v5
         with:
@@ -60,13 +63,13 @@ jobs:
       - name: Instalar dependências
         run: pip install -r requirements.txt
 
-      - name: Verificar se hoje é dia de rodar a rotina
-        id: feriado
+      - name: Há edição sem prosa?
+        id: pendente
         run: |
-          if [ "${{ inputs.ignorar_feriado }}" = "true" ]; then
+          if [ "${{ inputs.forcar }}" = "true" ]; then
             echo "deve_executar=true" >> "$GITHUB_OUTPUT"
-            echo "[ok] ignorar_feriado=true -- execucao forcada via workflow_dispatch."
-          elif python -m focus feriado; then
+            echo "[forcar] Reescrevendo a prosa da edicao mais recente."
+          elif python -m focus pendente resumo; then
             echo "deve_executar=true" >> "$GITHUB_OUTPUT"
           else
             echo "deve_executar=false" >> "$GITHUB_OUTPUT"
@@ -75,7 +78,7 @@ jobs:
       # Falha cedo e com mensagem clara, em vez de quebrar dentro do passo
       # do agente com um erro de autenticação.
       - name: Verificar o secret ANTHROPIC_API_KEY
-        if: steps.feriado.outputs.deve_executar == 'true'
+        if: steps.pendente.outputs.deve_executar == 'true'
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: |
@@ -85,7 +88,7 @@ jobs:
           fi
 
       - name: Instalar o Claude Code
-        if: steps.feriado.outputs.deve_executar == 'true'
+        if: steps.pendente.outputs.deve_executar == 'true'
         run: npm install -g @anthropic-ai/claude-code
 
       # --dangerously-skip-permissions e o modo headless: nao ha ninguem para
@@ -93,7 +96,7 @@ jobs:
       # um GITHUB_TOKEN de escopo unico; o comando em .claude/commands/ define
       # a tarefa e proibe inventar numero.
       - name: Escrever a prosa da semana
-        if: steps.feriado.outputs.deve_executar == 'true'
+        if: steps.pendente.outputs.deve_executar == 'true'
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: claude -p "/gerar-resumo" --dangerously-skip-permissions
@@ -102,7 +105,7 @@ jobs:
       # verde e a semana sem boletim -- exatamente o modo de falha que este
       # repositório já viveu por seis semanas sem que nada reclamasse.
       - name: Exigir que a prosa exista
-        if: steps.feriado.outputs.deve_executar == 'true'
+        if: steps.pendente.outputs.deve_executar == 'true'
         id: prosa
         run: |
           data="$(ls data/focus_*.txt | sort | tail -1 | sed 's/.*focus_//; s/\.txt$//')"
@@ -116,7 +119,7 @@ jobs:
           cat "$arquivo"
 
       - name: Commitar a prosa
-        if: steps.feriado.outputs.deve_executar == 'true'
+        if: steps.pendente.outputs.deve_executar == 'true'
         run: |
           git config user.name  "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"

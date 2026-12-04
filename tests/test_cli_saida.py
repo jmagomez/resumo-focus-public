@@ -152,7 +152,9 @@ def test_parser_reprovado_nao_vira_ok(tmp_path, monkeypatch, capsys):
     texto = capsys.readouterr()
 
     assert codigo == 1
-    assert "download pode estar quebrado" in texto.err
+    # Desde o ADR-10 a mensagem também aponta a coleta que não rodou.
+    assert "coleta semanal rodou de fato" in texto.err
+    assert "download quebrou" in texto.err
     assert "[ok] Parser:" not in texto.out
 
 

@@ -1,5 +1,11 @@
 """Feriados nacionais do Brasil.
 
+Nota de dez/2026: nenhum workflow usa mais este módulo. A cadeia passou a
+decidir pelo estado do repositório (`python -m focus pendente`), depois que um
+atraso do agendador do GitHub fez as três coletas da semana de 30/11 caírem
+fora do "dia de rodar" e pularem tudo — ver CLAUDE.md, ADR-10. O texto abaixo
+descreve o papel que o módulo tinha; o calendário segue correto e testado.
+
 Por que este módulo existe
 --------------------------
 O Focus é publicado pelo BCB às segundas-feiras; em feriado nacional de
