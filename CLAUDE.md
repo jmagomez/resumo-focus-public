@@ -23,25 +23,25 @@ são auxiliares.
                       (todo dia 12h BRT)
                       focus-vigia.yml  ──► e-mail de alerta se parado
 
-(seg–qua 09h15 BRT)
+(seg–sex 09h15 BRT; commita só dado novo)
 focus-semanal.yml    baixa PDF, extrai .txt, sincroniza histórico, gera dashboard
         │
         ├── workflow_run: completed ──► pages.yml   build + deploy → GitHub Pages
         │
         └── workflow_run: completed
                 │
-        focus-resumo.yml    chama Claude Code /gerar-resumo → escreve .md
+        focus-resumo.yml    [pendente resumo?] Claude Code /gerar-resumo → .md
                 │
                 └── workflow_run: completed
                         │
-                focus-enviar.yml    monta HTML, envia e-mail, commita HTML
+                focus-enviar.yml    [pendente envio?] monta HTML, envia, commita HTML
 ```
 
 **Trigger de cada workflow:**
 
 | Workflow | Trigger principal | Agendamento |
 |---|---|---|
-| `focus-semanal.yml` | `schedule` | `15 12 * * 1-3` (seg–qua) |
+| `focus-semanal.yml` | `schedule` | `15 12 * * 1-5` (seg–sex) |
 | `focus-resumo.yml` | `workflow_run` de focus-semanal | — |
 | `focus-enviar.yml` | `workflow_run` de focus-resumo | — |
 | `pages.yml` | `workflow_run` de Coleta semanal + `push docs/**` | — |
@@ -53,10 +53,26 @@ focus-semanal.yml    baixa PDF, extrai .txt, sincroniza histórico, gera dashboa
 eventos gerados por esse token (prevenção de recursão). `workflow_run` é
 imune: dispara na conclusão do workflow, não no push.
 
-**Checagem de feriado em cada elo:** `workflow_run` dispara inclusive quando
-o workflow anterior pulou o próprio trabalho (feriado nacional). Por isso
-`focus-resumo.yml` e `focus-enviar.yml` fazem a checagem `python -m focus
-feriado` por conta própria, antes de qualquer passo de trabalho.
+**A cadeia decide pelo estado, nunca pelo calendário (ADR-10).** `workflow_run`
+dispara na conclusão do elo anterior, tenha ele produzido algo ou não. Por isso
+cada elo pergunta ao repositório se há trabalho:
+
+| Elo | Pergunta | Comando |
+|---|---|---|
+| coleta | nenhuma — tenta sempre; só commita se `.txt`/histórico mudarem (ou o painel mudar além da data "Gerado em") | — |
+| resumo | a edição mais recente do histórico já tem `focus_<data>.md`? | `python -m focus pendente resumo` |
+| envio | tem `.md` e ainda não tem `focus_<data>.html`? | `python -m focus pendente envio` |
+
+O `focus_<data>.html` em `output/focus/` é a **chave de idempotência** do
+e-mail. `python -m focus email` também recusa reenviar uma edição que já tem
+HTML (só com `--reenviar` ou `--errata`), e `focus-enviar` roda em fila
+(`concurrency`) com checkout da ponta do `main`. Execução atrasada, repetida,
+manual ou em feriado não duplica e-mail e não perde edição.
+
+**Nunca reintroduza um portão por dia da semana nem use `date.today()` para
+decidir se a cadeia roda.** O agendador do GitHub atrasa `schedule` em horas
+(na semana de 30/11/2026, de 13 a 27 h) e o runner está em UTC: 01h59 UTC de
+terça ainda é segunda em Brasília.
 
 ---
 
@@ -169,7 +185,10 @@ Todos via `python -m focus <subcomando>`:
 | `email --dry-run` | **Exibe os números sem gravar nenhum arquivo nem enviar** | — |
 | `email --errata` | Reenvia a edição com assunto `ERRATA — …` e aviso no topo, lendo `output/focus/errata_AAAA-MM-DD.md`; grava `errata_AAAA-MM-DD.html` sem tocar no HTML original | 1 se o texto da errata faltar |
 | `verificar` | Coleta e histórico na semana esperada (`focus.calendario`) e `data_html ≥ data_coletada` | 0 ok / 1 parado |
-| `feriado` | Hoje é feriado nacional? Imprime o nome e retorna 1 se sim | 0 não-feriado / 1 feriado |
+| `pendente resumo` | A edição mais recente do histórico ainda não tem prosa? | 0 pendente (rode) / 1 em dia (pule) |
+| `pendente envio` | Tem prosa e ainda não tem o HTML enviado? | 0 pendente / 1 em dia ou aguardando prosa |
+| `email --reenviar` | Envia mesmo que `focus_<data>.html` já exista (sem a flag, recusa) | 1 se já enviado e sem a flag |
+| `feriado` | É o "dia de rodar" pelo calendário antigo? **Não é mais usado pelos workflows** (ADR-10); mantido para consulta | 0 sim / 1 não |
 
 **Detalhe crítico sobre `--dry-run`:** antes de outubro de 2026, o dry-run
 escrevia o arquivo HTML como efeito colateral, imprimindo "HTML gravado:".
@@ -182,23 +201,27 @@ gerado exclusivamente pelo `focus-enviar.yml`, nunca pelo dry-run.
 
 ## Regras de negócio
 
-### Feriados nacionais — quando a rotina nem começa
+### Feriados e atrasos — por que a cadeia não consulta o calendário
 
-`focus.feriados` modela os feriados nacionais do Brasil (fixos pela Lei
-nº 10.607/2002 + Sexta-feira da Paixão, móvel + Dia de Zumbi desde 2024,
-Lei nº 14.759/2023). Carnaval e Corpus Christi ficam fora: são pontos
-facultativos, não feriados por lei.
+Até 04/12/2026 os três elos começavam por `python -m focus feriado`: "hoje é
+segunda, ou o primeiro dia útil depois de uma segunda de feriado?". Era um
+**proxy** do que importa ("saiu edição que ainda não processamos?") e falhou
+como proxies falham: na semana de 30/11 o agendador atrasou as três execuções
+da coleta em 13 a 27 h, cada uma caiu num dia que "não era o dia", e as três
+pularam tudo com status verde. A edição de 27/11 ficou de fora do painel e do
+e-mail até o vigia reclamar na quarta.
 
-`python -m focus feriado` retorna código 1 (e nomeia o feriado) quando hoje é
-feriado nacional. Os três workflows da cadeia chamam esse comando como primeiro
-passo e pulam o restante do job quando ele reprova.
+Hoje a cadeia decide pelo estado (ver a tabela em "Cadeia de publicação"), e
+feriado não precisa de modelo: numa segunda sem publicação o downloader recua
+até a edição que já temos, nada muda, e resumo e envio respondem "em dia". A
+coleta roda de segunda a sexta, e a primeira execução depois da publicação —
+na terça do feriado, ou na quinta de um atraso do agendador — pega a edição.
 
-Cada workflow checa individualmente porque `workflow_run` dispara inclusive
-quando o antecessor pulou o próprio trabalho — sem a checagem própria, o
-seguinte reprocessaria e reenviaria a edição da semana passada.
-
-Isso é diferente de `focus.calendario`, que diagnostica atraso sem modelar
-feriados: os dois módulos resolvem problemas distintos.
+`focus.feriados` continua no pacote (Lei nº 10.607/2002 + Sexta-feira da
+Paixão + Consciência Negra desde 2024, Lei nº 14.759/2023; Carnaval e Corpus
+Christi ficam fora por serem pontos facultativos), com testes, mas nenhum
+workflow depende dele. `focus.calendario` — que responde "o dado está
+atrasado?" para o vigia e o selo do painel — é outra pergunta e segue em uso.
 
 ### Download
 
@@ -288,22 +311,19 @@ Configure em **Settings → Secrets and variables → Actions**.
 ### Pipeline parado (focus-vigia dispara alerta)
 
 1. Cheque `python -m focus verificar` localmente para identificar onde parou.
-2. Se faltou `.txt` (ou o dashboard precisa ser regerado): dispare
-   `focus-semanal` com `ignorar_feriado: true`. Sem o input, fora do dia de
-   execução o workflow pula todos os passos e não faz nada.
-3. Se faltou `.md`: dispare `focus-resumo` com `ignorar_feriado: true`.
-4. Se faltou o envio: dispare `focus-enviar` com `ignorar_feriado: true`.
+2. **Na maioria dos casos basta disparar `focus-semanal`** (Actions → Run
+   workflow, sem inputs). Em qualquer dia: ele coleta o que faltar e a cadeia
+   faz só o que estiver pendente — escreve a prosa que falta, envia o que não
+   foi enviado. Não duplica e-mail.
+3. Se o `.md` saiu ruim e precisa ser reescrito: `focus-resumo` com
+   `forcar: true`.
+4. Reenviar um boletim já enviado (raro, vai para a lista inteira):
+   `focus-enviar` com `forcar: true` — passa `--reenviar`. Para correção de
+   número, prefira a errata abaixo.
 
-**`ignorar_feriado: true`** está disponível como input `workflow_dispatch` nos
-três elos: `focus-semanal.yml`, `focus-resumo.yml` e `focus-enviar.yml`. Use
-para recuperações em dias não designados (fins de semana, quintas, sextas,
-feriados).
-
-**Cuidado com e-mail duplicado.** Disparar `focus-semanal` encadeia
-`focus-resumo` e `focus-enviar` por `workflow_run`. Fora do dia de execução
-eles pulam sozinhos (o input não se propaga) — é o que permite regerar só o
-dashboard. Num dia de execução (segunda comum), os dois rodam e o e-mail sai
-de novo.
+O log de cada elo diz o que ele decidiu: `[pendente]`, `[em dia]` ou
+`[aguardando]`. Coleta verde sem commit com "[em dia]" é normal — significa
+que não havia edição nova.
 
 ### Enviar uma errata
 
@@ -315,8 +335,8 @@ Quando um boletim já enviado sai com número errado (o caso de 19/11/2026):
    parágrafo dizendo o que estava errado e o que estava certo, e uma lista
    "X: valor correto, e não valor enviado". Todo número tem de bater com o
    histórico.
-3. Dispare `focus-enviar` com `errata: true` (e `ignorar_feriado: true` fora
-   do dia de execução). O e-mail sai para a lista inteira e não tem volta:
+3. Dispare `focus-enviar` com `errata: true`. O e-mail sai para a lista
+   inteira e não tem volta:
    **o texto passa pelo dono do projeto antes do disparo.**
 
 O HTML original (`focus_AAAA-MM-DD.html`) não é sobrescrito: é o registro do
@@ -419,7 +439,7 @@ Falha se `data_html < data_coletada` (pipeline travado em qualquer elo).
 **Decisão:** toda a cadeia usa `workflow_run` ao invés de `push`. Efeito
 colateral: cada elo dispara inclusive quando o antecessor pulou o trabalho
 (feriado). Contramedida: cada elo faz a checagem `python -m focus feriado`
-por conta própria.
+por conta própria. *Substituída pelo portão de estado do ADR-10.*
 
 ### ADR-06 — ignorar_feriado como input de recuperação (out/2026)
 
@@ -430,7 +450,8 @@ bloqueou o envio.
 
 **Decisão:** adicionar `ignorar_feriado` como `workflow_dispatch` input tanto
 em `focus-resumo.yml` quanto em `focus-enviar.yml`. Para recuperações manuais
-completas, disparar os dois com o input ativado.
+completas, disparar os dois com o input ativado. *Superada pelo ADR-10: o
+input virou `forcar`, e recuperação comum não precisa de input nenhum.*
 
 ### ADR-07 — dry-run não escreve HTML (out/2026)
 
@@ -469,8 +490,37 @@ Carnaval não estão em lei), toda lógica de edição trabalha com a **semana**
 o vigia aceita qualquer edição datada na semana esperada; as comparações usam
 a última data da semana-alvo. `focus-semanal.yml` ganhou `ignorar_feriado`
 (o único elo que não tinha) para permitir regerar o dashboard fora do dia de
-execução.
+execução — input removido no ADR-10, quando a coleta deixou de ter portão.
 
 **Consequência:** detecção de coleta travada inalterada (o atraso real fica
 numa semana anterior). O HTML do e-mail de 19/11 em `output/focus/` ficou com
 os números antigos — é o registro do que foi enviado e não deve ser reescrito.
+
+### ADR-10 — A cadeia decide pelo estado, não pelo calendário (dez/2026)
+
+**Contexto:** semana de 30/11/2026. O agendador do GitHub Actions atrasou as
+três execuções da coleta (seg, ter, qua às 12h15 UTC) para 01h59 UTC de terça,
+10h49 UTC de quarta e 15h02 UTC de quinta — 13 a 27 h. O primeiro passo de cada
+uma (`focus feriado`, com `date.today()` do runner em UTC) respondeu "hoje
+não é o dia de rodar" e pulou tudo com status verde; a primeira, inclusive,
+caiu às 22h59 de **segunda** em Brasília. Nenhuma coleta aconteceu, a edição
+de 27/11 não entrou no painel nem no e-mail, e o vigia acusou na quarta e na
+quinta. A mensagem do vigia sugeria "download quebrado ou BCB atrasou" —
+nenhuma das duas.
+
+**Decisão:**
+- coleta sem portão, agendada de segunda a sexta, commitando só quando o
+  `.txt`/histórico mudam ou o painel muda além da data "Gerado em";
+- resumo e envio perguntam ao estado (`python -m focus pendente resumo|envio`);
+- `focus email` recusa reenviar edição que já tem `focus_<data>.html`
+  (`--reenviar` explícito); `focus-enviar` em fila e com checkout da ponta do
+  `main`;
+- inputs `ignorar_feriado` substituídos por `forcar` (resumo e envio);
+- mensagem do vigia passa a mencionar "a coleta rodou de fato?";
+- `tests/test_cadeia_por_estado.py` cobre o comando, a idempotência do e-mail
+  e verifica que nenhum workflow volta a chamar `focus feriado`.
+
+**Consequência:** atraso do agendador, atraso do BCB, feriado de segunda e
+execução manual em qualquer dia passam a ter o mesmo tratamento: a primeira
+execução depois da publicação faz o trabalho, as demais respondem "em dia".
+Custo: até cinco coletas de ~1 min por semana, quase todas sem commit.
