@@ -11,12 +11,13 @@ name: Enviar resumo do Focus
 # O HTML do e-mail é montado pelo código a partir do histórico já validado --
 # o agente escreve texto, nunca tabela.
 #
-# `workflow_run` dispara na CONCLUSÃO do "Resumo do Focus", inclusive numa
-# segunda de feriado nacional em que ele pulou o próprio trabalho de
-# propósito (ver `focus-resumo.yml` e `focus.feriados`). Por isso este
-# workflow também checa por conta própria, como primeiro passo de trabalho:
-# sem ela, ele reenviaria o HTML da semana anterior, que ainda está em
-# output/focus/, como se fosse o boletim desta semana.
+# `workflow_run` dispara na CONCLUSÃO do "Resumo do Focus", tenha ele escrito
+# prosa ou não. O primeiro passo pergunta ao ESTADO se há o que enviar
+# (`focus pendente envio`: a edição mais recente tem prosa e ainda não tem
+# `focus_<data>.html`?). O HTML enviado é a chave de idempotência: execução
+# atrasada, repetida ou manual não manda o mesmo boletim duas vezes. A mesma
+# regra mora em `focus email`, que recusa reenviar sem --reenviar. Até
+# 04/12/2026 a pergunta era ao calendário -- ver CLAUDE.md, ADR-10.
 
 on:
   workflow_run:
@@ -24,23 +25,28 @@ on:
     types: [completed]
   workflow_dispatch:
     inputs:
-      ignorar_feriado:
+      forcar:
         description: >-
-          Ignorar verificacao de feriado e forcar envio.
-          Use para re-execucoes manuais de recuperacao.
+          Reenviar a edicao mais recente mesmo que ela ja tenha sido enviada
+          (passa --reenviar). Vai para a lista inteira.
         type: boolean
         default: false
       errata:
         description: >-
           Reenviar a edicao como ERRATA (assunto e aviso no topo). Exige
-          output/focus/errata_AAAA-MM-DD.md com o texto da correcao. Fora do
-          dia de execucao, marque tambem ignorar_feriado.
+          output/focus/errata_AAAA-MM-DD.md com o texto da correcao.
         type: boolean
         default: false
 
 
 permissions:
   contents: write
+
+# Dois envios simultâneos veriam, os dois, "ainda não enviado". Em fila, o
+# segundo começa depois do push do primeiro e encontra o HTML no repositório.
+concurrency:
+  group: focus-enviar
+  cancel-in-progress: false
 
 jobs:
   enviar:
@@ -50,7 +56,12 @@ jobs:
       github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     steps:
+      # A ponta do main no momento em que o job roda, e não o commit do
+      # evento: um envio que esperou na fila precisa ver o HTML que o anterior
+      # acabou de commitar.
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
 
       - uses: actions/setup-python@v5
         with:
@@ -60,35 +71,40 @@ jobs:
       - name: Instalar dependências
         run: pip install -r requirements.txt
 
-      - name: Verificar se hoje é dia de rodar a rotina
-        id: feriado
+      - name: Há edição com prosa e sem envio?
+        id: pendente
         run: |
-          if [ "${{ inputs.ignorar_feriado }}" = "true" ]; then
+          if [ "${{ inputs.errata }}" = "true" ]; then
             echo "deve_executar=true" >> "$GITHUB_OUTPUT"
-            echo "[ok] ignorar_feriado=true -- envio forcado via workflow_dispatch."
-          elif python -m focus feriado; then
+            echo "[errata] Reenvio como correcao da edicao mais recente."
+          elif [ "${{ inputs.forcar }}" = "true" ]; then
+            echo "deve_executar=true" >> "$GITHUB_OUTPUT"
+            echo "[forcar] Reenvio explicito da edicao mais recente."
+          elif python -m focus pendente envio; then
             echo "deve_executar=true" >> "$GITHUB_OUTPUT"
           else
             echo "deve_executar=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Montar e enviar
-        if: steps.feriado.outputs.deve_executar == 'true'
+        if: steps.pendente.outputs.deve_executar == 'true'
         env:
           FOCUS_SMTP_USER:         ${{ secrets.FOCUS_SMTP_USER }}
           FOCUS_SMTP_APP_PASSWORD: ${{ secrets.FOCUS_SMTP_APP_PASSWORD }}
           FOCUS_EMAIL_DEST:        ${{ secrets.FOCUS_EMAIL_DEST }}
           FOCUS_EMAIL_BCC:         ${{ secrets.FOCUS_EMAIL_BCC }}
           ERRATA:                  ${{ inputs.errata }}
+          FORCAR:                  ${{ inputs.forcar }}
         run: |
           extra=()
           if [ "$ERRATA" = "true" ]; then extra+=(--errata); fi
+          if [ "$FORCAR" = "true" ]; then extra+=(--reenviar); fi
           python -m focus email \
             --url-dashboard "https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/" \
             "${extra[@]}"
 
       - name: Commitar o HTML enviado
-        if: steps.feriado.outputs.deve_executar == 'true'
+        if: steps.pendente.outputs.deve_executar == 'true'
         run: |
           git config user.name  "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
