@@ -7,14 +7,14 @@
     python -m focus dashboard       # histórico → docs/index.html
     python -m focus email           # prosa do agente + números → e-mail
     python -m focus verificar       # diagnóstico de saúde do pipeline
+    python -m focus pendente ETAPA  # há trabalho? ETAPA = resumo | envio
 
 Todo comando devolve código de saída diferente de zero quando o passo falha,
 para que o GitHub Actions interrompa a cadeia em vez de publicar dado velho.
-``feriado`` também devolve código diferente de zero numa segunda de feriado
-nacional — mas de propósito, para que a cadeia pare *sem isso ser uma falha*
-e escorregue para o próximo dia útil (terça, ou quarta). Ver `feriados.py` e
-os workflows `focus-semanal`, `focus-resumo` e `focus-enviar`, que fazem essa
-checagem antes de processar qualquer coisa.
+``pendente`` e ``feriado`` também devolvem código diferente de zero de
+propósito, sem que isso seja falha: "não há o que fazer". Os workflows usam
+``pendente`` — decidem pelo estado do repositório, não pelo calendário. Ver
+``cmd_pendente``.
 """
 
 from __future__ import annotations
@@ -121,6 +121,52 @@ def cmd_feriado(args: argparse.Namespace) -> int:
             "já rodou ou já deveria ter rodado). Pular."
         )
     return 1
+
+
+def cmd_pendente(args: argparse.Namespace) -> int:
+    """Há trabalho desta etapa por fazer? 0 = sim (rode), 1 = não (pule).
+
+    É a pergunta que os workflows fazem antes de trabalhar, no lugar de
+    ``feriado`` ("hoje é o dia de rodar?"). A troca vem de uma semana real: de
+    30/11 a 03/12/2026 o agendador do GitHub atrasou as três execuções da
+    coleta em 13 a 27 horas. Cada uma começou num dia que, pela data do runner
+    (UTC), já não era "o dia de rodar", e as três pularam tudo com status
+    verde. A edição de 27/11 nunca foi coletada, e só o vigia notou.
+
+    Decidir pelo **estado** torna a cadeia indiferente a quando ela roda:
+
+    * ``resumo``: a edição mais recente do histórico ainda não tem prosa;
+    * ``envio``: tem prosa e ainda não tem o HTML enviado.
+
+    Feriado deixa de precisar de modelo: numa segunda sem publicação, a coleta
+    não acha edição nova, o histórico não muda e as duas etapas respondem "em
+    dia". Execução atrasada, repetida ou manual também: o HTML enviado é a
+    chave de idempotência do e-mail.
+    """
+    observacoes = store.carregar(args.historico)
+    data = an.ultima_data(observacoes)
+    if data is None:
+        print("[em dia] Histórico vazio: nada a resumir nem a enviar.")
+        return 1
+
+    prosa = PASTA_SAIDA / f"focus_{data}.md"
+    enviado = PASTA_SAIDA / f"focus_{data}.html"
+
+    if args.etapa == "resumo":
+        if prosa.exists():
+            print(f"[em dia] A edição {data} já tem prosa ({prosa}).")
+            return 1
+        print(f"[pendente] A edição {data} ainda não tem prosa.")
+        return 0
+
+    if enviado.exists():
+        print(f"[em dia] A edição {data} já foi enviada ({enviado}).")
+        return 1
+    if not prosa.exists():
+        print(f"[aguardando] A edição {data} ainda não tem prosa: o envio espera o resumo.")
+        return 1
+    print(f"[pendente] A edição {data} tem prosa e ainda não foi enviada.")
+    return 0
 
 
 def cmd_baixar(args: argparse.Namespace) -> int:
@@ -255,6 +301,19 @@ def cmd_email(args: argparse.Namespace) -> int:
             _erro(f"ERRO: --errata exige o texto da correção em {caminho_errata}.")
             return 1
 
+    # Idempotência no ponto do efeito colateral. `focus_{data}.html` só existe
+    # depois de um envio real; com ele no disco, mandar de novo é duplicar o
+    # e-mail para a lista inteira. Os workflows já perguntam `pendente envio`
+    # antes, mas a regra mora aqui também: nenhuma execução manual, atrasada ou
+    # repetida reenvia por engano.
+    ja_enviado = PASTA_SAIDA / f"focus_{data}.html"
+    if not args.dry_run and errata is None and not args.reenviar and ja_enviado.exists():
+        _erro(
+            f"ERRO: a edição {data} já foi enviada ({ja_enviado}). Use --reenviar "
+            "para mandar de novo, ou --errata para uma correção."
+        )
+        return 1
+
     revs = an.revisoes(observacoes, data=data)
     html = report.construir(revs, prosa, data=data, url_dashboard=args.url_dashboard, errata=errata)
     texto = report.texto_alternativo(html)
@@ -318,8 +377,9 @@ def cmd_verificar(args: argparse.Namespace) -> int:
             esperada = calendario.edicao_esperada(hoje)
             locais.append(
                 f"Último boletim extraído é o de {data_txt}, mas a edição de "
-                f"{esperada} já deveria estar publicada. O download pode estar "
-                "quebrado — ou o BCB atrasou."
+                f"{esperada} já deveria estar publicada. Confira se a coleta "
+                "semanal rodou de fato nesta semana, se o download quebrou ou se "
+                "o BCB atrasou."
             )
         try:
             boletim = parsear_arquivo(txt)
@@ -464,6 +524,14 @@ def _parser() -> argparse.ArgumentParser:
     )
     fe.set_defaults(func=cmd_feriado)
 
+    pe = sub.add_parser(
+        "pendente",
+        help="há trabalho desta etapa? 0 = sim, 1 = em dia (os workflows pulam)",
+    )
+    pe.add_argument("etapa", choices=("resumo", "envio"))
+    pe.add_argument("--historico", type=Path, default=store.CAMINHO_PADRAO)
+    pe.set_defaults(func=cmd_pendente)
+
     b = sub.add_parser("baixar", help="baixa o PDF mais recente do Focus")
     b.add_argument("--destino", type=Path, default=PASTA_DADOS)
     b.add_argument("--sem-extrair", action="store_true", help="não extrai o texto depois")
@@ -499,6 +567,11 @@ def _parser() -> argparse.ArgumentParser:
         "--errata",
         action="store_true",
         help="reenvia a edição como errata, com o texto de output/focus/errata_AAAA-MM-DD.md",
+    )
+    m.add_argument(
+        "--reenviar",
+        action="store_true",
+        help="envia mesmo que output/focus/focus_AAAA-MM-DD.html já exista",
     )
     m.set_defaults(func=cmd_email)
 
