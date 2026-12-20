@@ -1,3 +1,17 @@
 # Ferramentas de desenvolvimento (lint, formatação, testes)
-ruff>=0.6
-pytest>=8.0
+#
+# ruff PINADO, não em faixa aberta. Aqui a razão é mais forte do que nos outros
+# repositórios: o `ci.yml` bloqueia em DOIS gates do ruff -- `ruff check` e
+# `ruff format --check` --, e versão nova pode tanto habilitar regra nova dentro
+# das famílias selecionadas (E, F, I, UP, B, SIM, RUF) quanto mudar a saída do
+# formatador. Com `>=0.6`, uma release lançada numa terça-feira reprovava, sem
+# aviso, um commit que não tinha nada a ver com ela.
+#
+# O pino sobe quando alguém CONFERE. 0.17.8 foi rodado contra este repositório
+# antes de entrar aqui: `ruff check .` devolveu "All checks passed!" e
+# `ruff format --check .` devolveu "36 files already formatted" -- nenhum
+# arquivo seria reescrito.
+ruff==0.17.8
+# A suíte roda em 9.x há meses (a faixa aberta já resolvia a release nova a cada
+# execução). O piso declara o que de fato é exercitado: 224 testes verdes.
+pytest>=9.2.0

@@ -374,7 +374,13 @@ python -m focus email --url-dashboard https://jmagomez.github.io/resumo-focus-pu
 
 ## Ao mexer no código
 
-- `ruff check .` e `ruff format --check .` são **bloqueantes** no CI.
+- `ruff check .` e `ruff format --check .` são **bloqueantes** no CI. Por isso o ruff fica
+  **pinado** em `requirements-dev.txt`, e não em faixa aberta: com `>=`, uma release lançada
+  numa terça reprova, sem aviso, um commit que não tem nada a ver com ela — e aqui são dois
+  gates, porque o formatador também pode mudar de saída. O pino sobe quando alguém **confere**:
+  `0.17.8` entrou em 20/12/2026 depois de `ruff check .` devolver *All checks passed!* e
+  `ruff format --check .` devolver *36 files already formatted*. Subir o pino sem essa saída no
+  PR é transformar dois gates bloqueantes em roleta.
 - Todo defeito corrigido ganha um teste que nomeia o defeito.
 - Os `.txt` em `data/` são as fixtures dos testes — **não os remova**.
   `tests/conftest.py` mapeia apelidos (`focus_bloco_vazio.txt`) para edições
