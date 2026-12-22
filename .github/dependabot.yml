@@ -11,3 +11,19 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    # Um PR por semana com todas as acoes, e nao um PR por acao. O motivo nao e
+    # estetico: quem precisa clicar em merge e uma pessoa, porque o GitHub App
+    # deste conector nao escreve em .github/workflows/ (ele tem leitura em
+    # actions e escrita em codigo, issues e PRs -- a permissao `workflows` e
+    # declarada pelo app e nao esta la).
+    #
+    # O historico que motivou isto, para ninguem repetir: os PRs #3 e #4
+    # (22/07) ficaram cinco meses abertos e tiveram de ser fechados, porque
+    # alteravam focus-download.yml, apagado na reestruturacao do #11 -- o merge
+    # ressuscitaria um workflow morto. O #23, escrito a mao, ficou `dirty`
+    # porque ci.yml ganhou um segundo job depois. PR de acao envelhece pior que
+    # PR de biblioteca: ele some de sincronia com o arquivo que edita.
+    groups:
+      acoes:
+        patterns:
+          - "*"
