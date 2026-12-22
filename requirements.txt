@@ -18,4 +18,4 @@
 # As dependências abaixo também estão declaradas no pyproject.toml; ficam aqui
 # para quem instala sem passar pelo build do pacote.
 requests>=2.34.2,<3
-pdfplumber>=0.11,<0.12
+pdfplumber>=0.11.11,<0.12
