@@ -1,0 +1,13 @@
+# Ensaio do alerta do vigia -- ver src/focus/cli.py, ensaio_de_alerta().
+#
+# Enquanto este arquivo existir e o prazo abaixo nao tiver passado, o comando
+# `focus verificar` reprova DE PROPOSITO, para provar que o e-mail de aviso do
+# vigia ainda chega. Motivo do ensaio: em 22/12/2026 o dawidd6/action-send-mail
+# deste repositorio saiu da v6 (runtime node20) para a v24 (node24), e o modo
+# de falha de um passo de e-mail e silencioso -- a evidencia de que quebrou e
+# nao receber nada, inclusive o aviso de que algo quebrou.
+#
+# PARA ENCERRAR O ENSAIO: apague este arquivo.
+# Passado o prazo, o ensaio para de reprovar sozinho e vira apenas um aviso.
+
+ate: 2026-12-24
