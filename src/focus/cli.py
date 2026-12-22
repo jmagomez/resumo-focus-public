@@ -348,6 +348,63 @@ def cmd_email(args: argparse.Namespace) -> int:
     return 0
 
 
+# ── Ensaio do alerta ──────────────────────────────────────────────────────────
+
+# O vigia existe porque a falha anterior foi silenciosa: seis semanas baixando
+# PDF sem publicar resumo, e o unico alerta configurado cobria o download, que
+# estava funcionando. Um alerta que nunca foi exercitado repete esse risco em
+# outro lugar: ninguem sabe se o envio ainda funciona ate o dia em que ele
+# precisa funcionar -- e, nesse dia, a evidencia de que nao funcionou e NAO
+# receber nada. Dai este ensaio: um jeito de fazer o vigia reprovar de
+# proposito, sem tocar em dado publicado e sem editar o workflow.
+NOME_DO_ENSAIO = "ENSAIO_DO_ALERTA"
+
+
+def ensaio_de_alerta(hoje: date, pasta: Path | None = None) -> tuple[str | None, str | None]:
+    """Devolve (problema, aviso) do arquivo de ensaio. (None, None) se nao existe.
+
+    O arquivo declara ``ate: AAAA-MM-DD``, e o prazo nao e burocracia: ensaio
+    sem validade vira alarme permanente, e vigia que grita todo dia e vigia que
+    ninguem le -- exatamente a doenca que este workflow foi criado para tratar.
+    Passado o prazo, o ensaio para de reprovar sozinho e vira apenas um aviso
+    para apagar o arquivo.
+
+    ``pasta=None`` resolve ``PASTA_DADOS`` na chamada, e nao na importacao,
+    pelo mesmo motivo de ``_txt_mais_recente``: os testes trocam a pasta.
+    """
+    caminho = (pasta or PASTA_DADOS) / NOME_DO_ENSAIO
+    if not caminho.exists():
+        return None, None
+
+    prazo: date | None = None
+    for linha in caminho.read_text(encoding="utf-8").splitlines():
+        if linha.strip().lower().startswith("ate:"):
+            try:
+                prazo = datetime.strptime(linha.split(":", 1)[1].strip(), "%Y-%m-%d").date()
+            except ValueError:
+                prazo = None
+            break
+
+    if prazo is None:
+        return None, (
+            f"{caminho} existe mas nao declara um prazo valido (`ate: AAAA-MM-DD`). "
+            "O ensaio foi IGNORADO de proposito: arquivo sem prazo viraria alarme "
+            "permanente."
+        )
+    if hoje > prazo:
+        return None, (
+            f"ENSAIO DO ALERTA vencido em {prazo}: nada foi simulado nesta execucao. "
+            f"Apague {caminho}."
+        )
+    return (
+        "ENSAIO DO ALERTA -- ISTO NAO E UMA FALHA REAL DO PIPELINE. Reprovacao "
+        f"simulada de proposito, valida ate {prazo}, para provar que o e-mail do "
+        "vigia ainda chega. Se voce esta lendo isto num e-mail, o alerta funciona. "
+        f"Para encerrar o ensaio, apague o arquivo {caminho}.",
+        None,
+    )
+
+
 def cmd_verificar(args: argparse.Namespace) -> int:
     """Diagnóstico: responde 'o pipeline está entregando?' com código de saída.
 
@@ -364,6 +421,14 @@ def cmd_verificar(args: argparse.Namespace) -> int:
     problemas: list[str] = []
     avisos: list[str] = []
     aprovados: list[str] = []
+
+    # Primeiro de todos, para encabecar o relatorio: quem recebe o e-mail
+    # precisa ler "ensaio" antes de ler "o pipeline parou".
+    problema_do_ensaio, aviso_do_ensaio = ensaio_de_alerta(hoje)
+    if problema_do_ensaio:
+        problemas.append(problema_do_ensaio)
+    if aviso_do_ensaio:
+        avisos.append(aviso_do_ensaio)
 
     txt = _txt_mais_recente()
     if txt is None:
