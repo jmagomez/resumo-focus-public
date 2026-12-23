@@ -276,3 +276,68 @@ def test_verificar_reprova_historico_de_uma_data_so(tmp_path, monkeypatch, capsy
     erro = capsys.readouterr().err
     assert codigo == 1
     assert "1 data(s) apenas" in erro
+
+
+# ── Variação que some na precisão exibida, e o cartão da Selic na virada do ano ──
+
+
+def test_variacao_que_arredonda_a_zero_nao_ganha_seta_nem_sinal():
+    from focus.charts import Cartao, num_sinal, render_cartoes
+
+    assert num_sinal(0.004) == "0,00"
+    assert num_sinal(-0.004) == "0,00"
+    assert num_sinal(0.006) == "+0,01"
+    html = render_cartoes([Cartao(titulo="IPCA", valor="4,90", delta=0.004)])
+    assert "▲" not in html
+    assert "neutro" in html
+
+
+def test_margem_direita_acomoda_o_rotulo_mais_longo():
+    import re
+
+    from focus.charts import Serie, grafico_linhas
+
+    svg = grafico_linhas(
+        [Serie("IPCA 12 meses", [("2026-01", 5.1), ("2026-02", 5.52)], "red")],
+        id_grafico="g",
+        titulo="t",
+    )
+    x = float(re.search(r'<text x="([\d.]+)"[^>]*class="rotulo-serie"', svg)[1])
+    assert x + 6.5 * len("IPCA 12 meses 5,52") <= 760
+
+
+def test_selic_cai_para_o_ano_seguinte_quando_o_corrente_encerrou():
+    from focus.analytics import Revisao
+    from focus.dashboard import _cartoes
+
+    def rev(nome, ano):
+        import dataclasses
+
+        valores = {c.name: None for c in dataclasses.fields(Revisao)}
+        valores.update(indicador=nome, horizonte="anual", referencia=ano, atual=12.75)
+        return Revisao(**valores)
+
+    html = _cartoes(
+        [], "2026-12-18", [rev("IPCA", "2026"), rev("IPCA", "2027"), rev("Selic", "2027")]
+    )
+    assert "IPCA · 2026" in html
+    assert "IPCA · 2027" not in html
+    assert "Selic · 2027" in html
+
+
+def test_nenhum_ponto_sai_da_area_do_grafico():
+    """Máximo de 5,38 com última marca em 5,00: a linha saía pelo topo do SVG."""
+    import re
+
+    from focus.charts import Serie, grafico_linhas
+
+    svg = grafico_linhas(
+        [Serie("2027", [("2026-01", 4.0), ("2026-02", 5.38)], "red")],
+        id_grafico="g",
+        titulo="t",
+    )
+    ys = [float(y) for y in re.findall(r'cy="(-?[\d.]+)"', svg)]
+    ys += [float(y) for y in re.findall(r"[ML][\d.]+,(-?[\d.]+)", svg)]
+    assert ys
+    assert min(ys) >= 16
+    assert max(ys) <= 300 - 34

@@ -119,7 +119,19 @@ def num(valor: float, casas: int = 2) -> str:
 
 
 def num_sinal(valor: float, casas: int = 2) -> str:
+    """Número com sinal. O que arredonda a zero sai sem sinal nenhum.
+
+    A mediana da API tem quatro casas: uma revisão de 0,004 aparecia como
+    "+0,00", isto é, um movimento anunciado e desmentido no mesmo rótulo.
+    """
+    if sem_movimento(valor, casas):
+        return num(0.0, casas)
     return ("+" if valor > 0 else "") + num(valor, casas)
+
+
+def sem_movimento(valor: float, casas: int = 2) -> bool:
+    """A variação some na precisão exibida? Então não há seta nem cor a mostrar."""
+    return round(valor, casas) == 0
 
 
 # ── Escala ────────────────────────────────────────────────────────────────────
@@ -227,9 +239,19 @@ def grafico_linhas(
     folga = (v_max - v_min) * 0.12 or max(abs(v_max), 1) * 0.05
     marcas = _ticks(v_min - folga, v_max + folga)
 
-    m_esq, m_dir, m_topo, m_base = 54, 96, 16, 34
+    # A margem direita abriga "nome valor" na ponta de cada linha. Fixa em 96, ela
+    # cortava "IPCA 12 meses 5,52". 7 px por caractere é a largura média da fonte
+    # de 11,5 px em peso 600, com folga.
+    pontas = [f"{s.nome} {num(s.pontos[-1][1], casas)}" for s in series if s.pontos]
+    m_esq, m_topo, m_base = 54, 16, 34
+    m_dir = max(96, 14 + 7 * max(len(p) for p in pontas))
     px = Escala(0, max(len(eixo_x) - 1, 1), m_esq, largura - m_dir)
-    py = Escala(marcas[0], marcas[-1], altura - m_base, m_topo)
+    # A escala cobre os DADOS, não só as marcas: `_ticks` devolve marcas dentro do
+    # intervalo, e escalar por elas deixava o IPCA de 2026 e 2027 desenhado acima
+    # da borda do SVG quando a última marca ficava abaixo do máximo.
+    py = Escala(
+        min(marcas[0], v_min - folga), max(marcas[-1], v_max + folga), altura - m_base, m_topo
+    )
 
     partes: list[str] = [
         f'<svg class="grafico" id="{esc(id_grafico)}" viewBox="0 0 {largura} {altura}" '
@@ -495,7 +517,7 @@ def _faisca(valores: Sequence[float], largura: int = 104, altura: int = 26) -> s
 def render_cartoes(cartoes: Sequence[Cartao]) -> str:
     saida: list[str] = ['<div class="cartoes">']
     for c in cartoes:
-        if c.delta is None or c.delta == 0:
+        if c.delta is None or sem_movimento(c.delta):
             classe, seta = "neutro", "→"
         else:
             subiu = c.delta > 0

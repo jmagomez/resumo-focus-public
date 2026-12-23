@@ -22,7 +22,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import analytics as an
-from .charts import esc, num, num_sinal
+from .charts import esc, num, num_sinal, sem_movimento
 from .parser import UNIDADES
 
 MARCA = "#282f6b"
@@ -89,7 +89,7 @@ def _data_extensa(iso: str) -> str:
 
 def _cor_do_movimento(indicador: str, delta: float | None) -> tuple[str, str]:
     """Devolve ``(seta, cor)`` segundo o **sentido econômico** do indicador."""
-    if delta is None or delta == 0:
+    if delta is None or sem_movimento(delta):
         return "→", CINZA
     subiu = delta > 0
     desfavoravel = subiu if indicador in an.ALTA_E_DESFAVORAVEL else not subiu
