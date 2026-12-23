@@ -210,17 +210,24 @@ def _cartoes(obs: Sequence[Observacao], data: str, revs: Sequence[an.Revisao]) -
     if ano is None:
         return ""
 
-    por_indicador = {r.indicador: r for r in revs if r.horizonte == "anual" and r.referencia == ano}
+    # O Focus deixa de coletar a Selic do ano corrente depois do último Copom (em
+    # 2026, a última observação é de 09/12). O cartão sumia do topo justamente na
+    # virada do ano; agora cai para o ano seguinte, que o título já declara.
+    por_indicador: dict[str, an.Revisao] = {}
+    for alvo in (ano, str(int(ano) + 1)):
+        for r in revs:
+            if r.horizonte == "anual" and r.referencia == alvo:
+                por_indicador.setdefault(r.indicador, r)
 
     cartoes: list[Cartao] = []
     for nome, unidade, alta_ruim in _DESTAQUE:
         rev = por_indicador.get(nome)
         if rev is None:
             continue
-        serie = an.trajetoria(obs, indicador=nome, referencia=ano)[-16:]
+        serie = an.trajetoria(obs, indicador=nome, referencia=rev.referencia)[-16:]
         cartoes.append(
             Cartao(
-                titulo=f"{nome} · {ano}",
+                titulo=f"{nome} · {rev.referencia}",
                 valor=num(rev.atual, 2),
                 unidade=unidade,
                 delta=rev.delta_1s,
@@ -713,6 +720,9 @@ def construir(
         '<html lang="pt-BR"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
         "<title>Boletim Focus — expectativas de mercado</title>"
+        '<meta name="description" content="Expectativas de mercado do Boletim Focus: '
+        "IPCA, Selic, câmbio e PIB, revisões da semana, ancoragem à meta e dispersão, "
+        'com dados do Banco Central.">'
         '<meta name="color-scheme" content="light dark">'
         f"<style>{PALETA_CSS}{_CSS}</style></head><body>"
         f"{corpo}"
