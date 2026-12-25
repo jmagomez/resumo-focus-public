@@ -27,6 +27,8 @@ from dataclasses import dataclass, field
 
 # ── Paleta (validada para deficiência de visão de cores em ambos os modos) ────
 
+# Texto sobre --surface-alt (cartões) também precisa de 4,5:1, não só sobre o
+# fundo da página: --texto-3, --bom e --critico reprovavam ali.
 PALETA_CSS = """
 :root, .viz {
   --surface:        #fcfcfb;
@@ -34,7 +36,7 @@ PALETA_CSS = """
   --borda:          #e2e0da;
   --texto:          #0b0b0b;
   --texto-2:        #52514e;
-  --texto-3:        #77756e;
+  --texto-3:        #6b6963;
   --grade:          #e6e4de;
   --serie-1:        #2a78d6;
   --serie-2:        #eb6834;
@@ -43,8 +45,8 @@ PALETA_CSS = """
   --pos:            #d03b3b;
   --neg:            #2a78d6;
   --neutro:         #cfcdc6;
-  --bom:            #0ca30c;
-  --critico:        #d03b3b;
+  --bom:            #0a7a0a;
+  --critico:        #c23232;
   --banda:          rgba(42,120,214,.10);
 }
 @media (prefers-color-scheme: dark) {
@@ -64,7 +66,7 @@ PALETA_CSS = """
     --neg:          #3987e5;
     --neutro:       #4a4a46;
     --bom:          #0ca30c;
-    --critico:      #d03b3b;
+    --critico:      #e66767;
     --banda:        rgba(57,135,229,.16);
   }
 }
@@ -84,7 +86,7 @@ PALETA_CSS = """
   --neg:            #3987e5;
   --neutro:         #4a4a46;
   --bom:            #0ca30c;
-  --critico:        #d03b3b;
+  --critico:        #e66767;
   --banda:          rgba(57,135,229,.16);
 }
 """
