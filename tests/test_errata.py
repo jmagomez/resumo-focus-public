@@ -85,7 +85,7 @@ def test_envio_da_errata_preserva_o_html_original(ambiente, monkeypatch):
     codigo = main(["email", "--historico", str(historico), "--errata"])
 
     assert codigo == 0
-    assert enviados == ["ERRATA — Boletim Focus — 2026-09-11"]
+    assert enviados == ["ERRATA — Boletim Focus — 11/09/2026"]
     assert original.read_text(encoding="utf-8") == "<html>enviado em 14/09</html>"
     assert (saida / "errata_2026-09-11.html").exists()
     # O vigia procura `focus_*.html`: a errata não pode se passar por edição nova.
