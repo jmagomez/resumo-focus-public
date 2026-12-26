@@ -136,7 +136,7 @@ def test_reenviar_e_uma_decisao_explicita(ambiente, correio):
     codigo = main(["email", "--historico", str(historico), "--reenviar"])
 
     assert codigo == 0
-    assert correio == ["Boletim Focus — 2026-11-27"]
+    assert correio == ["Boletim Focus — 27/11/2026"]
 
 
 def test_primeiro_envio_continua_funcionando(ambiente, correio):
@@ -146,7 +146,7 @@ def test_primeiro_envio_continua_funcionando(ambiente, correio):
     codigo = main(["email", "--historico", str(historico)])
 
     assert codigo == 0
-    assert correio == ["Boletim Focus — 2026-11-27"]
+    assert correio == ["Boletim Focus — 27/11/2026"]
     assert (saida / "focus_2026-11-27.html").exists()
 
 
