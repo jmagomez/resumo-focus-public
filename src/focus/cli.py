@@ -317,7 +317,7 @@ def cmd_email(args: argparse.Namespace) -> int:
     revs = an.revisoes(observacoes, data=data)
     html = report.construir(revs, prosa, data=data, url_dashboard=args.url_dashboard, errata=errata)
     texto = report.texto_alternativo(html)
-    assunto = f"Boletim Focus — {data}"
+    assunto = f"Boletim Focus — {date.fromisoformat(data[:10]):%d/%m/%Y}"
     if errata is not None:
         assunto = f"ERRATA — {assunto}"
 
