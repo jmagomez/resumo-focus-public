@@ -59,6 +59,15 @@ def test_tabela_equivalente_existe(pagina):
     assert "<table>" in pagina
 
 
+def test_grafico_que_rola_no_celular_recebe_foco_do_teclado(pagina):
+    """No celular o gráfico rola na horizontal; sem foco, o teclado não o alcança."""
+    abertura = 'class="area-grafico"'
+    assert pagina.count(abertura) > 0
+    assert pagina.count(abertura + ' role="region" tabindex="0" aria-label="') == pagina.count(
+        abertura
+    )
+
+
 def test_selo_de_frescor_alerta_quando_os_dados_envelhecem(observacoes, tmp_path):
     destino = tmp_path / "index.html"
     dashboard.construir(observacoes, destino=destino, hoje=date(2026, 11, 1))
