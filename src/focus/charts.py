@@ -366,7 +366,8 @@ def grafico_linhas(
         f"<figcaption><h3>{esc(titulo)}</h3>"
         f"{f'<p>{esc(subtitulo)}</p>' if subtitulo else ''}</figcaption>"
         f'<div class="legenda">{legenda}</div>'
-        f'<div class="area-grafico">{"".join(partes)}'
+        f'<div class="area-grafico" role="region" tabindex="0" '
+        f'aria-label="Gráfico: {esc(titulo)}">{"".join(partes)}'
         f'<div class="tooltip" hidden></div></div>'
         f"</figure>"
     )
@@ -476,7 +477,8 @@ def grafico_barras_divergente(
         f"<figcaption><h3>{esc(titulo)}</h3>"
         f"{f'<p>{esc(subtitulo)}</p>' if subtitulo else ''}</figcaption>"
         f'<div class="legenda">{legenda}</div>'
-        f'<div class="area-grafico">{"".join(partes)}'
+        f'<div class="area-grafico" role="region" tabindex="0" '
+        f'aria-label="Gráfico: {esc(titulo)}">{"".join(partes)}'
         f'<div class="tooltip" hidden></div></div>'
         f"</figure>"
     )
