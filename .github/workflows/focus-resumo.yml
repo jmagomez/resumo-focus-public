@@ -125,4 +125,8 @@ jobs:
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add output/focus/
           git diff --staged --quiet || git commit -m "feat: resumo focus ${{ steps.prosa.outputs.data }}"
-          git push
+          for tentativa in 1 2 3; do
+            git push && exit 0
+            git pull --rebase --autostash origin "${GITHUB_REF_NAME}" || git rebase --abort || true
+          done
+          exit 1
