@@ -110,4 +110,10 @@ jobs:
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add output/focus/
           git diff --staged --quiet || git commit -m "chore: HTML do resumo enviado${{ inputs.errata && ' (errata)' || '' }}"
-          git push
+          # O e-mail ja saiu: se este push se perder, a proxima execucao nao encontra o
+          # HTML e manda o mesmo boletim de novo para a lista.
+          for tentativa in 1 2 3; do
+            git push && exit 0
+            git pull --rebase --autostash origin "${GITHUB_REF_NAME}" || git rebase --abort || true
+          done
+          exit 1
