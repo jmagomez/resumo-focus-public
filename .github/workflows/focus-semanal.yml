@@ -97,7 +97,11 @@ jobs:
           fi
           git add docs/
           git commit -m "chore: focus $(date +%Y-%m-%d)"
-          git push
+          for tentativa in 1 2 3; do
+            git push && exit 0
+            git pull --rebase --autostash origin "${GITHUB_REF_NAME}" || git rebase --abort || true
+          done
+          exit 1
 
       - name: Notificar falha por e-mail
         if: failure()
