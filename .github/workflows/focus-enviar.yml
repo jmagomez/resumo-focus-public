@@ -55,6 +55,7 @@ jobs:
       github.event_name != 'workflow_run' ||
       github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       # A ponta do main no momento em que o job roda, e não o commit do
       # evento: um envio que esperou na fila precisa ver o HTML que o anterior
