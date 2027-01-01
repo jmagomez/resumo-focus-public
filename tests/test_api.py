@@ -6,7 +6,10 @@ o serviço real no CI e falha assim que o BCB renomear um campo ou mudar o
 formato de ``DataReferencia`` — antes que isso chegue ao boletim de segunda.
 """
 
+import random
+import re
 from unittest.mock import MagicMock, patch
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -119,6 +122,45 @@ def test_json_invalido_levanta():
     with patch("focus.api.requests.get", return_value=m):
         with pytest.raises(ApiExpectativasError, match="JSON"):
             expectativas_anuais(indicadores=["IPCA"])
+
+
+# ── Paginação ─────────────────────────────────────────────────────────────
+
+
+class _ServicoQueReordenaEmpates:
+    """Ordena por data, e a cada chamada embaralha as linhas de mesma data."""
+
+    def __init__(self, registros):
+        self.registros = registros
+        self.sorteio = random.Random(7)
+
+    def get(self, url, **_):
+        params = {k: v[0] for k, v in parse_qs(urlsplit(url).query).items()}
+        piso = re.search(r"Data ge '([\d-]+)'", params.get("$filter", ""))
+        linhas = [r for r in self.registros if not piso or r["Data"] >= piso.group(1)]
+        self.sorteio.shuffle(linhas)
+        linhas.sort(key=lambda r: r["Data"])
+        pular = int(params.get("$skip", 0))
+        return _resposta(linhas[pular : pular + int(params["$top"])])
+
+
+def test_empate_de_data_na_fronteira_da_pagina_nao_repete_nem_some(monkeypatch):
+    registros = [
+        {**REGISTRO_ANUAL, "Data": f"2026-09-{dia:02d}", "DataReferencia": str(ano)}
+        for dia in range(1, 21)
+        for ano in range(2026, 2031)
+    ]
+    monkeypatch.setattr("focus.api._PAGINA", 12)
+    lidos = expectativas_anuais(session=_ServicoQueReordenaEmpates(registros))
+    chaves = [(r.data, r.referencia) for r in lidos]
+    assert len(chaves) == len(set(chaves)) == len(registros)
+
+
+def test_data_maior_que_a_pagina_falha_em_vez_de_repetir_para_sempre(monkeypatch):
+    registros = [{**REGISTRO_ANUAL, "DataReferencia": str(a)} for a in range(2026, 2031)]
+    monkeypatch.setattr("focus.api._PAGINA", 3)
+    with pytest.raises(ApiExpectativasError, match="não avança"):
+        expectativas_anuais(session=_ServicoQueReordenaEmpates(registros))
 
 
 # ── Codificação da query string ───────────────────────────────────────────

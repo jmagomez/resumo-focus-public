@@ -385,19 +385,23 @@ def consultar(
     filtros_extra: Sequence[str] = (),
     referencia_fixa: str | None = None,
 ) -> list[Expectativa]:
-    """Consulta um endpoint OData de Expectativas, paginando até o fim."""
+    """Consulta um endpoint OData de Expectativas, paginando até o fim.
+
+    A página seguinte começa na última data da anterior, sem ``$skip``. A ordem é
+    só por ``Data``, e cada data tem dezenas de linhas empatadas que o serviço pode
+    devolver em ordem diferente a cada chamada: com ``$skip``, a linha que trocasse
+    de lado na fronteira da página se repetiria ou sumiria, sem erro nenhum.
+    """
     http = session or requests
-    filtro = _filtro(indicadores, desde, ate, filtros_extra)
     resultados: list[Expectativa] = []
-    skip = 0
 
     while True:
         params: dict[str, Any] = {
             "$format": "json",
             "$top": _PAGINA,
-            "$skip": skip,
             "$orderby": "Data asc",
         }
+        filtro = _filtro(indicadores, desde, ate, filtros_extra)
         if filtro:
             params["$filter"] = filtro
 
@@ -427,13 +431,23 @@ def consultar(
                 f"Resposta de {endpoint} sem a chave 'value'. Chaves: {sorted(corpo)}"
             )
 
-        resultados.extend(
+        pagina = [
             _para_expectativa(r, horizonte, referencia_fixa=referencia_fixa) for r in registros
-        )
-
-        if len(registros) < _PAGINA:
+        ]
+        if len(pagina) < _PAGINA:
+            resultados.extend(pagina)
             break
-        skip += _PAGINA
+
+        # A última data pode ter vindo pela metade: ela é refeita inteira na próxima.
+        ultima = pagina[-1].data
+        completas = [r for r in pagina if r.data != ultima]
+        if not completas:
+            raise ApiExpectativasError(
+                f"{endpoint}: {ultima} tem mais de {_PAGINA} registros; a paginação por "
+                "data não avança."
+            )
+        resultados.extend(completas)
+        desde = date.fromisoformat(ultima)
 
     log.info("%s: %d registro(s)", endpoint, len(resultados))
     return resultados
