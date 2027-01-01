@@ -234,15 +234,8 @@ def cmd_dashboard(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_email(args: argparse.Namespace) -> int:
-    observacoes = store.carregar(args.historico)
-    if not observacoes:
-        _erro("Histórico vazio. Rode antes: python -m focus sincronizar")
-        return 1
-
-    data = an.ultima_data(observacoes)
-    assert data is not None
-
+def _prosa_da_edicao(args: argparse.Namespace, data: str) -> report.Prosa | None:
+    """A prosa de ``data``; vazia no --dry-run sem prosa; None se falta para enviar."""
     # A prosa é obrigatória para ENVIAR e dispensável para o --dry-run.
     #
     # Não é conveniência: é o que torna a cadeia possível. O agente escreve a
@@ -279,28 +272,50 @@ def cmd_email(args: argparse.Namespace) -> int:
             f"ERRO: sem prosa da semana ({origem}). O agente de resumo precisa "
             "rodar antes do envio — veja `.claude/commands/gerar-resumo.md`."
         )
-        return 1
+        return None
 
     if not prosa.resumo:
         _erro(
             "AVISO: nenhuma prosa encontrada. Mostrando só os números, que é o "
             "que o agente usa para escrevê-la."
         )
+    return prosa
+
+
+def _errata_da_edicao(data: str) -> report.Prosa | None:
+    """O texto da correção, ou None (com o erro já impresso) quando ele não existe.
+
+    Existe por causa do e-mail de 19/11/2026: o quadro-resumo saiu com 16 de 24
+    variações comparadas com o dia errado (sexta-feira feriado). Reenviar o boletim
+    igual, com o mesmo assunto, não serve — o leitor não sabe que é uma correção nem
+    o que mudou. O texto é escrito à parte, em `errata_{data}.md`, no mesmo formato
+    da prosa (parágrafo + lista).
+    """
+    caminho = PASTA_SAIDA / f"errata_{data}.md"
+    errata = report.carregar_prosa(caminho) if caminho.exists() else None
+    if errata is None or not errata.resumo:
+        _erro(f"ERRO: --errata exige o texto da correção em {caminho}.")
+        return None
+    return errata
+
+
+def cmd_email(args: argparse.Namespace) -> int:
+    observacoes = store.carregar(args.historico)
+    if not observacoes:
+        _erro("Histórico vazio. Rode antes: python -m focus sincronizar")
+        return 1
+
+    data = an.ultima_data(observacoes)
+    assert data is not None
+
+    prosa = _prosa_da_edicao(args, data)
+    if prosa is None:
+        return 1
 
     # --errata: reenvia a edição com um aviso de correção no topo.
-    #
-    # Existe por causa do e-mail de 19/11/2026: o quadro-resumo saiu com 16 de
-    # 24 variações comparadas com o dia errado (sexta-feira feriado). Reenviar
-    # o boletim igual, com o mesmo assunto, não serve — o leitor não sabe que é
-    # uma correção nem o que mudou. O texto da correção é escrito à parte, em
-    # `errata_{data}.md`, no mesmo formato da prosa (parágrafo + lista).
-    errata: report.Prosa | None = None
-    if args.errata:
-        caminho_errata = PASTA_SAIDA / f"errata_{data}.md"
-        errata = report.carregar_prosa(caminho_errata) if caminho_errata.exists() else None
-        if errata is None or not errata.resumo:
-            _erro(f"ERRO: --errata exige o texto da correção em {caminho_errata}.")
-            return 1
+    errata = _errata_da_edicao(data) if args.errata else None
+    if args.errata and errata is None:
+        return 1
 
     # Idempotência no ponto do efeito colateral. `focus_{data}.html` só existe
     # depois de um envio real; com ele no disco, mandar de novo é duplicar o
