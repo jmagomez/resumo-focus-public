@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -330,7 +331,7 @@ def cmd_email(args: argparse.Namespace) -> int:
     # a prosa; gravar o HTML é responsabilidade do `focus-enviar.yml`.
     if args.dry_run:
         print("--- DRY-RUN: e-mail não enviado ---")
-        print(texto[:1200])
+        print(texto)
         return 0
 
     # A errata grava em arquivo próprio: o `focus_{data}.html` é o registro do
@@ -339,12 +340,14 @@ def cmd_email(args: argparse.Namespace) -> int:
     # confundir a errata com uma edição nova.
     nome_html = f"errata_{data}.html" if errata is not None else f"focus_{data}.html"
     destino_html = PASTA_SAIDA / nome_html
+    destino = mail.destino_do_ambiente(destinatarios=args.dest)
+    mail.enviar(mail.montar(assunto, html, texto, destino), destino)
+
+    # Só depois do envio: este arquivo é o registro de que a edição saiu. Gravado
+    # antes, uma recusa do Gmail deixava a edição marcada como enviada.
     destino_html.parent.mkdir(parents=True, exist_ok=True)
     destino_html.write_text(html, encoding="utf-8")
     print(f"HTML gravado: {destino_html}")
-
-    destino = mail.destino_do_ambiente(destinatarios=args.dest)
-    mail.enviar(mail.montar(assunto, html, texto, destino), destino)
     return 0
 
 
@@ -405,6 +408,145 @@ def ensaio_de_alerta(hoje: date, pasta: Path | None = None) -> tuple[str | None,
     )
 
 
+@dataclass
+class Vereditos:
+    """O que o diagnóstico apurou. Cada assunto reprova ou é aprovado, nunca os dois."""
+
+    problemas: list[str] = field(default_factory=list)
+    avisos: list[str] = field(default_factory=list)
+    aprovados: list[str] = field(default_factory=list)
+
+    def julgar(self, problemas: list[str], aprovado: str | None) -> None:
+        if problemas:
+            self.problemas.extend(problemas)
+        elif aprovado:
+            self.aprovados.append(aprovado)
+
+
+def _verificar_coleta(hoje: date, v: Vereditos) -> date | None:
+    """O último boletim extraído é atual e legível? Devolve a data dele."""
+    txt = _txt_mais_recente()
+    if txt is None:
+        v.problemas.append("Nenhum .txt em data/ — o workflow de download não rodou.")
+        return None
+
+    locais: list[str] = []
+    data_txt = _data_do_nome(txt)
+    if data_txt is None:
+        locais.append(f"Nome de arquivo fora do padrão: {txt.name}")
+    elif calendario.esta_atrasado(data_txt, hoje):
+        esperada = calendario.edicao_esperada(hoje)
+        locais.append(
+            f"Último boletim extraído é o de {data_txt}, mas a edição de "
+            f"{esperada} já deveria estar publicada. Confira se a coleta "
+            "semanal rodou de fato nesta semana, se o download quebrou ou se "
+            "o BCB atrasou."
+        )
+    resumo: str | None = None
+    try:
+        boletim = parsear_arquivo(txt)
+        resumo = (
+            f"Parser: {txt.name} → anual {boletim.anual.periodos}, mensal {boletim.mensal.periodos}"
+        )
+    except LayoutDesconhecidoError as exc:
+        locais.append(f"Parser falhou em {txt.name}: {exc}")
+
+    v.julgar(locais, resumo)
+    return data_txt
+
+
+def _verificar_fonte(observacoes: list[store.Observacao], v: Vereditos) -> list[str]:
+    """Saúde da FONTE, não só da entrega. Devolve os problemas; avisos vão direto.
+
+    Existe por causa de uma execução real: o focus-semanal rodou, todos os
+    passos deram verde, o commit saiu — e o histórico publicado tinha 120 linhas
+    de uma única data, todas fonte=pdf, sem uma linha de dispersão. A API de
+    Expectativas, que é a fonte PRIMÁRIA, não entregou nada, e nada no pipeline
+    reclamou.
+
+    `cmd_sincronizar` cai para o PDF de propósito, para o boletim de segunda não
+    morrer por indisponibilidade momentânea do BCB. Mas "caiu para a reserva" é
+    estado de exceção: se ninguém verifica, o projeto volta a ser um pipeline
+    que roda, não falha, e publica menos do que deveria.
+    """
+    do_pdf = [o for o in observacoes if o.fonte != store.FONTE_API]
+    if len(do_pdf) == len(observacoes):
+        return [
+            "Nenhuma observação veio da API de Expectativas — a fonte "
+            "primária não entregou nada e o histórico está inteiro na "
+            "reserva (PDF), sem dispersão. Rode "
+            "`python -m focus sincronizar --exigir-api` para ver o erro."
+        ]
+
+    # Nem toda linha vinda do PDF é sintoma. A Selic mensal não existe na API de
+    # Expectativas: só o quadro do PDF a publica. Contá-la como anomalia produzia
+    # um `[aviso]` permanente, que aparecia em toda execução e nunca podia ser
+    # resolvido. Alerta que não limpa ensina o dono a parar de ler os alertas.
+    inesperadas = [
+        o
+        for o in do_pdf
+        if o.fonte == store.FONTE_PDF and (o.indicador, o.horizonte) not in api.SEM_COBERTURA_NA_API
+    ]
+    if inesperadas:
+        chaves = sorted({f"{o.indicador}/{o.horizonte}" for o in inesperadas})
+        v.avisos.append(
+            f"{len(inesperadas)} observação(ões) vieram do PDF sem que a API "
+            f"devesse estar faltando: {', '.join(chaves)}. Essas linhas não "
+            "têm dispersão."
+        )
+    return []
+
+
+def _verificar_historico(observacoes: list[store.Observacao], hoje: date, v: Vereditos) -> None:
+    if not observacoes:
+        v.problemas.append("Histórico vazio — rode `python -m focus sincronizar`.")
+        return
+
+    locais: list[str] = []
+    ultima = an.ultima_data(observacoes) or ""
+    if calendario.esta_atrasado(ultima, hoje):
+        esperada = calendario.edicao_esperada(hoje)
+        locais.append(f"Histórico parado em {ultima}: a edição de {esperada} já deveria estar lá.")
+    locais += _verificar_fonte(observacoes, v)
+
+    # Uma só data no histórico significa que revisão, trajetória e
+    # amplitude saem vazias — o painel abre e não diz nada.
+    datas = an.datas_disponiveis(observacoes)
+    if len(datas) < 2:
+        locais.append(
+            f"Histórico com {len(datas)} data(s) apenas. Sem ao menos duas "
+            "edições não há revisão, trajetória nem amplitude: o dashboard "
+            "sai vazio mesmo com o pipeline reportando sucesso."
+        )
+    v.julgar(locais, f"Histórico: {len(observacoes)} observações, última em {ultima}")
+
+
+def _verificar_entrega(data_coletada: date | None, v: Vereditos) -> None:
+    """O boletim saiu? Medido contra a COLETA, não contra o calendário.
+
+    A falha que este vigia existe para pegar é "o download avança e o boletim
+    não sai" — seis semanas disso passaram despercebidas. Ela aparece como
+    entrega atrás da coleta, e assim é detectada já na primeira semana. Comparar
+    com a data de hoje, como antes, acusava atraso sempre que o BCB simplesmente
+    ainda não tinha publicado.
+    """
+    htmls = sorted(PASTA_SAIDA.glob("focus_*.html"), reverse=True)
+    if not htmls:
+        v.problemas.append("Nenhum resumo em output/focus/ — o agente nunca publicou.")
+        return
+    data_html = _data_do_nome(htmls[0])
+    if data_html is None:
+        return
+    if data_coletada is not None and data_html < data_coletada:
+        v.problemas.append(
+            f"Coletamos a edição de {data_coletada} e o último resumo "
+            f"publicado é o de {data_html}. O pipeline baixa dados mas "
+            "não está entregando o boletim."
+        )
+    else:
+        v.aprovados.append(f"Último resumo publicado: {htmls[0].name}")
+
+
 def cmd_verificar(args: argparse.Namespace) -> int:
     """Diagnóstico: responde 'o pipeline está entregando?' com código de saída.
 
@@ -417,156 +559,27 @@ def cmd_verificar(args: argparse.Namespace) -> int:
     vigia precisa poder contar os ``[ok]`` e confiar na conta.
     """
     hoje = args.hoje or date.today()
-    data_coletada: date | None = None
-    problemas: list[str] = []
-    avisos: list[str] = []
-    aprovados: list[str] = []
+    v = Vereditos()
 
     # Primeiro de todos, para encabecar o relatorio: quem recebe o e-mail
     # precisa ler "ensaio" antes de ler "o pipeline parou".
     problema_do_ensaio, aviso_do_ensaio = ensaio_de_alerta(hoje)
     if problema_do_ensaio:
-        problemas.append(problema_do_ensaio)
+        v.problemas.append(problema_do_ensaio)
     if aviso_do_ensaio:
-        avisos.append(aviso_do_ensaio)
+        v.avisos.append(aviso_do_ensaio)
 
-    txt = _txt_mais_recente()
-    if txt is None:
-        problemas.append("Nenhum .txt em data/ — o workflow de download não rodou.")
-    else:
-        locais: list[str] = []
-        data_txt = _data_do_nome(txt)
-        if data_txt is None:
-            locais.append(f"Nome de arquivo fora do padrão: {txt.name}")
-        elif calendario.esta_atrasado(data_txt, hoje):
-            esperada = calendario.edicao_esperada(hoje)
-            locais.append(
-                f"Último boletim extraído é o de {data_txt}, mas a edição de "
-                f"{esperada} já deveria estar publicada. Confira se a coleta "
-                "semanal rodou de fato nesta semana, se o download quebrou ou se "
-                "o BCB atrasou."
-            )
-        try:
-            boletim = parsear_arquivo(txt)
-            resumo_parser = (
-                f"Parser: {txt.name} → anual {boletim.anual.periodos}, "
-                f"mensal {boletim.mensal.periodos}"
-            )
-        except LayoutDesconhecidoError as exc:
-            locais.append(f"Parser falhou em {txt.name}: {exc}")
-            resumo_parser = None
+    data_coletada = _verificar_coleta(hoje, v)
+    _verificar_historico(store.carregar(args.historico), hoje, v)
+    _verificar_entrega(data_coletada, v)
 
-        data_coletada = data_txt
-
-        if locais:
-            problemas.extend(locais)
-        elif resumo_parser:
-            aprovados.append(resumo_parser)
-
-    observacoes = store.carregar(args.historico)
-    if not observacoes:
-        problemas.append("Histórico vazio — rode `python -m focus sincronizar`.")
-    else:
-        locais = []
-        ultima = an.ultima_data(observacoes) or ""
-        resumo_hist = f"Histórico: {len(observacoes)} observações, última em {ultima}"
-        if calendario.esta_atrasado(ultima, hoje):
-            esperada = calendario.edicao_esperada(hoje)
-            locais.append(
-                f"Histórico parado em {ultima}: a edição de {esperada} já deveria estar lá."
-            )
-        # Saúde da FONTE, não só da entrega.
-        #
-        # Este bloco existe por causa de uma execução real: o focus-semanal
-        # rodou, todos os passos deram verde, o commit saiu — e o histórico
-        # publicado tinha 120 linhas de uma única data, todas fonte=pdf, sem
-        # uma linha de dispersão. A API de Expectativas, que é a fonte
-        # PRIMÁRIA, não entregou nada, e nada no pipeline reclamou.
-        #
-        # `cmd_sincronizar` cai para o PDF de propósito, para o boletim de
-        # segunda não morrer por indisponibilidade momentânea do BCB. Mas
-        # "caiu para a reserva" é estado de exceção: se ninguém verifica, o
-        # projeto volta a ser o que era antes desta reestruturação — um
-        # pipeline que roda, não falha, e publica menos do que deveria.
-        da_api = sum(1 for o in observacoes if o.fonte == store.FONTE_API)
-        do_pdf = len(observacoes) - da_api
-
-        if da_api == 0:
-            locais.append(
-                "Nenhuma observação veio da API de Expectativas — a fonte "
-                "primária não entregou nada e o histórico está inteiro na "
-                "reserva (PDF), sem dispersão. Rode "
-                "`python -m focus sincronizar --exigir-api` para ver o erro."
-            )
-        elif do_pdf:
-            # Nem toda linha vinda do PDF é sintoma.
-            #
-            # A Selic mensal não existe na API de Expectativas: só o quadro do
-            # PDF a publica. Contá-la como anomalia produzia um `[aviso]`
-            # permanente, que aparecia em toda execução e nunca podia ser
-            # resolvido — a mesma patologia do falso positivo que o vigia já
-            # tinha no cálculo de atraso. Alerta que não limpa ensina o dono a
-            # parar de ler os alertas.
-            inesperadas = [
-                o
-                for o in observacoes
-                if o.fonte == store.FONTE_PDF
-                and (o.indicador, o.horizonte) not in api.SEM_COBERTURA_NA_API
-            ]
-            if inesperadas:
-                chaves = sorted({f"{o.indicador}/{o.horizonte}" for o in inesperadas})
-                avisos.append(
-                    f"{len(inesperadas)} observação(ões) vieram do PDF sem que a API "
-                    f"devesse estar faltando: {', '.join(chaves)}. Essas linhas não "
-                    "têm dispersão."
-                )
-
-        # Uma só data no histórico significa que revisão, trajetória e
-        # amplitude saem vazias — o painel abre e não diz nada.
-        datas = an.datas_disponiveis(observacoes)
-        if len(datas) < 2:
-            locais.append(
-                f"Histórico com {len(datas)} data(s) apenas. Sem ao menos duas "
-                "edições não há revisão, trajetória nem amplitude: o dashboard "
-                "sai vazio mesmo com o pipeline reportando sucesso."
-            )
-
-        if locais:
-            problemas.extend(locais)
-        else:
-            aprovados.append(resumo_hist)
-
-    htmls = sorted(PASTA_SAIDA.glob("focus_*.html"), reverse=True)
-    if not htmls:
-        problemas.append("Nenhum resumo em output/focus/ — o agente nunca publicou.")
-    else:
-        data_html = _data_do_nome(htmls[0])
-        if data_html is not None:
-            # A entrega é medida contra a COLETA, não contra o calendário.
-            #
-            # A falha que este vigia existe para pegar é "o download avança e o
-            # boletim não sai" — seis semanas disso passaram despercebidas. Ela
-            # aparece como entrega atrás da coleta, e assim é detectada já na
-            # primeira semana. Comparar com a data de hoje, como antes, media
-            # outra coisa: acusava atraso sempre que o BCB simplesmente ainda
-            # não tinha publicado.
-            if data_coletada is not None and data_html < data_coletada:
-                problemas.append(
-                    f"Coletamos a edição de {data_coletada} e o último resumo "
-                    f"publicado é o de {data_html}. O pipeline baixa dados mas "
-                    "não está entregando o boletim."
-                )
-            else:
-                aprovados.append(f"Último resumo publicado: {htmls[0].name}")
-
-    for aprovado in aprovados:
+    for aprovado in v.aprovados:
         print(f"[ok] {aprovado}")
-    for aviso in avisos:
+    for aviso in v.avisos:
         print(f"[aviso] {aviso}")
-    for problema in problemas:
+    for problema in v.problemas:
         _erro(f"[FALHA] {problema}")
-
-    return 1 if problemas else 0
+    return 1 if v.problemas else 0
 
 
 # ── Argumentos ────────────────────────────────────────────────────────────────

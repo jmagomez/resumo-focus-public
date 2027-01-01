@@ -19,6 +19,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from html import unescape
 from pathlib import Path
 
 from . import analytics as an
@@ -280,7 +281,9 @@ def texto_alternativo(html: str) -> str:
     sem_tags = re.sub(r"<[^>]+>", " ", sem_tags)
     sem_tags = re.sub(r"[ \t]+", " ", sem_tags)
     sem_tags = re.sub(r"\n\s*\n+", "\n\n", sem_tags)
-    return sem_tags.strip()
+    # Por último: as entidades são do HTML. Sem isto, as aspas da prosa chegavam
+    # como &quot; a quem lê em texto puro e ao agente, no --dry-run.
+    return unescape(sem_tags).strip()
 
 
 def carregar_prosa(caminho: Path | str) -> Prosa:
