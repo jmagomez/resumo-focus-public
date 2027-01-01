@@ -28,6 +28,7 @@ from .charts import (
     num,
     num_sinal,
     render_cartoes,
+    sem_movimento,
 )
 from .parser import UNIDADES
 from .store import Observacao
@@ -142,6 +143,12 @@ def _rotulo_data(iso: str) -> str:
     return f"{d.day:02d}/{d.month:02d}"
 
 
+def _rotulo_data_ano(iso: str) -> str:
+    """Rótulo dos gráficos de dois anos: sem o ano, o eixo ia de 27/12 a 24/12."""
+    d = datetime.strptime(iso[:10], "%Y-%m-%d").date()
+    return f"{d:%d/%m/%y}"
+
+
 def _rotulo_data_extensa(iso: str) -> str:
     meses = (
         "janeiro",
@@ -246,7 +253,7 @@ def _cartoes(obs: Sequence[Observacao], data: str, revs: Sequence[an.Revisao]) -
 
 def _secao_revisoes(revs: Sequence[an.Revisao], data: str) -> str:
     anuais = [r for r in revs if r.horizonte == "anual"]
-    com_movimento = [r for r in anuais if r.delta_1s]
+    com_movimento = [r for r in anuais if r.delta_1s and not sem_movimento(r.delta_1s)]
     if not com_movimento:
         return ""
 
@@ -391,7 +398,7 @@ def _secao_meta_continua(obs: Sequence[Observacao], data: str) -> str:
         banda=(leitura.piso, leitura.teto),
         linha_referencia=(an.META_INFLACAO, "meta"),
         altura=300,
-        rotulo_x=_rotulo_data,
+        rotulo_x=_rotulo_data_ano,
     )
 
     if leitura.dentro_da_banda:
@@ -401,10 +408,12 @@ def _secao_meta_continua(obs: Sequence[Observacao], data: str) -> str:
         )
         classe = "nota"
     else:
+        acima = leitura.expectativa > leitura.teto
+        limite = f"um teto de {num(leitura.teto)}" if acima else f"um piso de {num(leitura.piso)}"
         veredito = (
             f"A expectativa está <strong>{esc(leitura.situacao)}</strong>: "
-            f"{num(leitura.expectativa)}% contra um teto de {num(leitura.teto)}%, "
-            f"um excesso de {num(leitura.excesso)} p.p."
+            f"{num(leitura.expectativa)}% contra {limite}%, "
+            f"{'um excesso' if acima else 'uma distância'} de {num(leitura.excesso)} p.p."
         )
         classe = "nota alerta-texto"
 
@@ -467,7 +476,7 @@ def _secao_trajetoria(obs: Sequence[Observacao], revs: Sequence[an.Revisao]) -> 
         unidade="%",
         linha_referencia=(an.META_INFLACAO, "meta"),
         altura=320,
-        rotulo_x=_rotulo_data,
+        rotulo_x=_rotulo_data_ano,
     )
     return f'<section class="secao"><h2>Trajetória</h2>{grafico}</section>'
 
@@ -509,7 +518,10 @@ def _secao_gap(revs: Sequence[an.Revisao]) -> str:
     com_gap = [
         r
         for r in revs
-        if r.horizonte == "anual" and r.gap_5d not in (None, 0.0) and r.unidade == "p.p."
+        if r.horizonte == "anual"
+        and r.gap_5d is not None
+        and not sem_movimento(r.gap_5d)
+        and r.unidade == "p.p."
     ]
     com_gap.sort(key=lambda r: -abs(r.gap_5d or 0))
     selecionadas = com_gap[:10]
