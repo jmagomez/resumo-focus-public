@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 import os
 import smtplib
+import time
 from dataclasses import dataclass
 from email.message import EmailMessage
 
@@ -21,6 +22,8 @@ log = logging.getLogger(__name__)
 
 SMTP_HOST = "smtp.gmail.com"
 SMTP_PORT = 465  # SSL nativo; a porta 587 (STARTTLS) exige outro fluxo
+PRAZO_S = 60
+ESPERA_ENTRE_TENTATIVAS_S = 60
 
 
 class CredenciaisAusentesError(RuntimeError):
@@ -96,7 +99,21 @@ def montar(assunto: str, html: str, texto: str, destino: Destino) -> EmailMessag
     return mensagem
 
 
+def _transitorio(exc: OSError, enviando: bool) -> bool:
+    """Vale tentar de novo sem risco de mandar o e-mail duas vezes?
+
+    4.x.x é "tente de novo" por definição do SMTP. Queda de rede só conta antes do
+    envio: depois dele não dá para saber se o Gmail já aceitou a mensagem.
+    """
+    if isinstance(exc, smtplib.SMTPResponseException):
+        return 400 <= exc.smtp_code < 500
+    if isinstance(exc, smtplib.SMTPRecipientsRefused):
+        return all(400 <= codigo < 500 for codigo, _ in exc.recipients.values())
+    return not enviando
+
+
 def enviar(mensagem: EmailMessage, destino: Destino) -> None:
+    """Duas tentativas: a cadeia é semanal, e um 451 passageiro custaria a edição."""
     senha = _senha_de_app()
     if not senha:
         raise CredenciaisAusentesError(
@@ -104,23 +121,33 @@ def enviar(mensagem: EmailMessage, destino: Destino) -> None:
             "https://myaccount.google.com/apppasswords e cadastre-a como secret "
             "do repositório."
         )
-    with smtplib.SMTP_SSL(SMTP_HOST, SMTP_PORT) as smtp:
+    for tentativa in (1, 2):
+        enviando = False
         try:
-            smtp.login(destino.remetente, senha)
-        except smtplib.SMTPAuthenticationError as exc:
-            # O 535 do Gmail é sempre a mesma frase, qualquer que seja a causa:
-            # usuário errado, senha revogada, 2FA desligada ou senha de app de
-            # outra conta. Sem esta mensagem, o log mostra só um traceback de
-            # smtplib e a única reação possível é gerar outra senha — que não
-            # resolve nada quando o problema é o usuário.
-            raise CredenciaisAusentesError(
-                f"O Gmail recusou as credenciais ({exc.smtp_code}) para a conta "
-                f"{_mascarar(destino.remetente)}, com {len(senha)} caractere(s) de "
-                "senha de app (o esperado são 16). Confira, nesta ordem: "
-                "(1) FOCUS_SMTP_USER é o endereço completo da conta DONA da senha "
-                "de app; (2) a verificação em duas etapas está ativa nessa conta; "
-                "(3) a senha de app foi gerada para essa mesma conta e não foi "
-                "revogada — trocar a senha da conta revoga todas."
-            ) from exc
-        smtp.send_message(mensagem, from_addr=destino.remetente, to_addrs=destino.envelope)
+            with smtplib.SMTP_SSL(SMTP_HOST, SMTP_PORT, timeout=PRAZO_S) as smtp:
+                try:
+                    smtp.login(destino.remetente, senha)
+                except smtplib.SMTPAuthenticationError as exc:
+                    # O 535 do Gmail é sempre a mesma frase, qualquer que seja a causa:
+                    # usuário errado, senha revogada, 2FA desligada ou senha de app de
+                    # outra conta. Sem esta mensagem, o log mostra só um traceback de
+                    # smtplib e a única reação possível é gerar outra senha — que não
+                    # resolve nada quando o problema é o usuário.
+                    raise CredenciaisAusentesError(
+                        f"O Gmail recusou as credenciais ({exc.smtp_code}) para a conta "
+                        f"{_mascarar(destino.remetente)}, com {len(senha)} caractere(s) de "
+                        "senha de app (o esperado são 16). Confira, nesta ordem: "
+                        "(1) FOCUS_SMTP_USER é o endereço completo da conta DONA da senha "
+                        "de app; (2) a verificação em duas etapas está ativa nessa conta; "
+                        "(3) a senha de app foi gerada para essa mesma conta e não foi "
+                        "revogada — trocar a senha da conta revoga todas."
+                    ) from exc
+                enviando = True
+                smtp.send_message(mensagem, from_addr=destino.remetente, to_addrs=destino.envelope)
+            break
+        except OSError as exc:  # SMTPException é OSError
+            if tentativa == 2 or not _transitorio(exc, enviando):
+                raise
+            log.warning("Recusa transitória (%s); nova tentativa.", type(exc).__name__)
+            time.sleep(ESPERA_ENTRE_TENTATIVAS_S)
     log.info("E-mail enviado para %d destinatário(s)", len(destino.envelope))

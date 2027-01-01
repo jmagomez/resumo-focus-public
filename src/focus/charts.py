@@ -206,6 +206,200 @@ class Serie:
     cor: str = CORES_SERIE[0]
 
 
+@dataclass(frozen=True)
+class _Plano:
+    """Área de desenho de um gráfico de linhas: margens, escalas e chaves do eixo x."""
+
+    largura: int
+    altura: int
+    m_esq: int
+    m_dir: int
+    m_topo: int
+    m_base: int
+    eixo_x: list[str]
+    marcas: list[float]
+    px: Escala
+    py: Escala
+
+    @property
+    def direita(self) -> int:
+        return self.largura - self.m_dir
+
+    @property
+    def chao(self) -> int:
+        return self.altura - self.m_base
+
+
+def _planejar(
+    series: Sequence[Serie],
+    *,
+    altura: int,
+    largura: int,
+    casas: int,
+    extras: Sequence[float],
+) -> _Plano:
+    """Escalas que cobrem os dados e os ``extras`` (banda e linha de referência)."""
+    eixo_x = sorted({rotulo for serie in series for rotulo, _ in serie.pontos})
+    valores = [v for s in series for _, v in s.pontos] + list(extras)
+    v_min, v_max = min(valores), max(valores)
+    folga = (v_max - v_min) * 0.12 or max(abs(v_max), 1) * 0.05
+    marcas = _ticks(v_min - folga, v_max + folga)
+
+    # A margem direita abriga "nome valor" na ponta de cada linha. Fixa em 96, ela
+    # cortava "IPCA 12 meses 5,52". 7 px por caractere é a largura média da fonte
+    # de 11,5 px em peso 600, com folga.
+    pontas = [f"{s.nome} {num(s.pontos[-1][1], casas)}" for s in series if s.pontos]
+    m_esq, m_topo, m_base = 54, 16, 34
+    m_dir = max(96, 14 + 7 * max(len(p) for p in pontas))
+    return _Plano(
+        largura=largura,
+        altura=altura,
+        m_esq=m_esq,
+        m_dir=m_dir,
+        m_topo=m_topo,
+        m_base=m_base,
+        eixo_x=eixo_x,
+        marcas=marcas,
+        px=Escala(0, max(len(eixo_x) - 1, 1), m_esq, largura - m_dir),
+        # A escala cobre os DADOS, não só as marcas: `_ticks` devolve marcas dentro do
+        # intervalo, e escalar por elas deixava o IPCA de 2026 e 2027 desenhado acima
+        # da borda do SVG quando a última marca ficava abaixo do máximo.
+        py=Escala(
+            min(marcas[0], v_min - folga), max(marcas[-1], v_max + folga), altura - m_base, m_topo
+        ),
+    )
+
+
+def _fundo(
+    p: _Plano,
+    banda: tuple[float, float] | None,
+    referencia: tuple[float, str] | None,
+    casas: int,
+) -> list[str]:
+    """Banda, grade horizontal com rótulos e linha de referência."""
+    partes: list[str] = []
+    if banda:
+        # Clampada à área de plotagem: uma faixa que transborda para baixo do
+        # eixo sugere que a banda continua fora do gráfico.
+        topo_banda = max(min(p.py(banda[1]), p.chao), p.m_topo)
+        base_banda = max(min(p.py(banda[0]), p.chao), p.m_topo)
+        partes.append(
+            f'<rect x="{p.m_esq}" y="{topo_banda:.1f}" width="{p.direita - p.m_esq}" '
+            f'height="{abs(base_banda - topo_banda):.1f}" fill="var(--banda)"/>'
+        )
+
+    for marca in p.marcas:
+        y = p.py(marca)
+        partes.append(
+            f'<line x1="{p.m_esq}" y1="{y:.1f}" x2="{p.direita}" y2="{y:.1f}" '
+            f'stroke="var(--grade)" stroke-width="1"/>'
+        )
+        partes.append(
+            f'<text x="{p.m_esq - 8}" y="{y + 3.5:.1f}" text-anchor="end" '
+            f'class="eixo">{esc(num(marca, casas))}</text>'
+        )
+
+    if referencia:
+        valor, rotulo = referencia
+        y = p.py(valor)
+        partes.append(
+            f'<line x1="{p.m_esq}" y1="{y:.1f}" x2="{p.direita}" y2="{y:.1f}" '
+            f'stroke="var(--texto-3)" stroke-width="1.5" stroke-dasharray="5 4"/>'
+        )
+        partes.append(
+            f'<text x="{p.direita + 6}" y="{y + 3.5:.1f}" class="eixo-ref">{esc(rotulo)}</text>'
+        )
+    return partes
+
+
+def _rotulos_x(p: _Plano, rotulo_x: Callable[[str], str]) -> list[str]:
+    """Cerca de oito rótulos, sempre com o primeiro e o último."""
+    partes: list[str] = []
+    ultimo = len(p.eixo_x) - 1
+    passo = max(1, len(p.eixo_x) // 8)
+    for i, chave in enumerate(p.eixo_x):
+        if i % passo and i != ultimo:
+            continue
+        ancora = "start" if i == 0 else "end" if i == ultimo else "middle"
+        partes.append(
+            f'<text x="{p.px(i):.1f}" y="{p.chao + 18}" text-anchor="{ancora}" '
+            f'class="eixo">{esc(rotulo_x(chave))}</text>'
+        )
+    return partes
+
+
+def _linha(p: _Plano, serie: Serie, casas: int) -> list[str]:
+    """Traço da série, marcador e rótulo direto na ponta."""
+    pontos = sorted(serie.pontos, key=lambda ponto: ponto[0])
+    if not pontos:
+        return []
+    posicao = {rotulo: i for i, rotulo in enumerate(p.eixo_x)}
+    caminho = " ".join(
+        f"{'M' if i == 0 else 'L'}{p.px(posicao[r]):.1f},{p.py(v):.1f}"
+        for i, (r, v) in enumerate(pontos)
+    )
+    rotulo_final, valor_final = pontos[-1]
+    cx, cy = p.px(posicao[rotulo_final]), p.py(valor_final)
+    return [
+        f'<path d="{caminho}" fill="none" stroke="{serie.cor}" stroke-width="2" '
+        f'stroke-linejoin="round" stroke-linecap="round"/>',
+        f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="4" fill="{serie.cor}" '
+        f'stroke="var(--surface)" stroke-width="2"/>',
+        f'<text x="{cx + 10:.1f}" y="{cy + 4:.1f}" class="rotulo-serie" '
+        f'fill="{serie.cor}">{esc(serie.nome)} {esc(num(valor_final, casas))}</text>',
+    ]
+
+
+def _captura(
+    p: _Plano,
+    series: Sequence[Serie],
+    *,
+    casas: int,
+    unidade: str,
+    rotulo_x: Callable[[str], str],
+) -> list[str]:
+    """Faixas invisíveis para o crosshair: alvo maior que a marca."""
+    por_serie = [(serie.nome, dict(serie.pontos)) for serie in series]
+    dados_hover: list[dict[str, object]] = [
+        {
+            "t": rotulo_x(chave),
+            "i": [
+                f"{nome}{ESPACO_FINO}{num(pontos[chave], casas)}{unidade}"
+                for nome, pontos in por_serie
+                if chave in pontos
+            ],
+        }
+        for chave in p.eixo_x
+    ]
+    largura_faixa = (p.direita - p.m_esq) / max(len(p.eixo_x), 1)
+    partes = [
+        f'<g class="captura" data-pontos="{esc(json.dumps(dados_hover, ensure_ascii=False))}">',
+        f'<line class="crosshair" x1="0" y1="{p.m_topo}" x2="0" y2="{p.chao}" '
+        f'stroke="var(--texto-3)" stroke-width="1" opacity="0"/>',
+    ]
+    partes += [
+        f'<rect x="{p.px(i) - largura_faixa / 2:.1f}" y="{p.m_topo}" '
+        f'width="{largura_faixa:.1f}" height="{p.chao - p.m_topo}" '
+        f'fill="transparent" data-i="{i}" data-x="{p.px(i):.1f}"/>'
+        for i in range(len(p.eixo_x))
+    ]
+    return [*partes, "</g>"]
+
+
+def _figura(titulo: str, subtitulo: str, legenda: str, svg: str) -> str:
+    """Moldura comum: título, legenda, área rolável com foco de teclado e tooltip."""
+    return (
+        f'<figure class="figura">'
+        f"<figcaption><h3>{esc(titulo)}</h3>"
+        f"{f'<p>{esc(subtitulo)}</p>' if subtitulo else ''}</figcaption>"
+        f'<div class="legenda">{legenda}</div>'
+        f'<div class="area-grafico" role="region" tabindex="0" '
+        f'aria-label="Gráfico: {esc(titulo)}">{svg}'
+        f'<div class="tooltip" hidden></div></div>'
+        f"</figure>"
+    )
+
+
 def grafico_linhas(
     series: Sequence[Serie],
     *,
@@ -224,153 +418,24 @@ def grafico_linhas(
     if not series or not any(s.pontos for s in series):
         return _vazio(titulo, "sem dados para o período")
 
-    eixo_x: list[str] = []
-    for serie in series:
-        for rotulo, _ in serie.pontos:
-            if rotulo not in eixo_x:
-                eixo_x.append(rotulo)
-    eixo_x.sort()
-    posicao = {rotulo: i for i, rotulo in enumerate(eixo_x)}
-
-    valores = [v for s in series for _, v in s.pontos]
-    if banda:
-        valores += list(banda)
-    if linha_referencia:
-        valores.append(linha_referencia[0])
-    v_min, v_max = min(valores), max(valores)
-    folga = (v_max - v_min) * 0.12 or max(abs(v_max), 1) * 0.05
-    marcas = _ticks(v_min - folga, v_max + folga)
-
-    # A margem direita abriga "nome valor" na ponta de cada linha. Fixa em 96, ela
-    # cortava "IPCA 12 meses 5,52". 7 px por caractere é a largura média da fonte
-    # de 11,5 px em peso 600, com folga.
-    pontas = [f"{s.nome} {num(s.pontos[-1][1], casas)}" for s in series if s.pontos]
-    m_esq, m_topo, m_base = 54, 16, 34
-    m_dir = max(96, 14 + 7 * max(len(p) for p in pontas))
-    px = Escala(0, max(len(eixo_x) - 1, 1), m_esq, largura - m_dir)
-    # A escala cobre os DADOS, não só as marcas: `_ticks` devolve marcas dentro do
-    # intervalo, e escalar por elas deixava o IPCA de 2026 e 2027 desenhado acima
-    # da borda do SVG quando a última marca ficava abaixo do máximo.
-    py = Escala(
-        min(marcas[0], v_min - folga), max(marcas[-1], v_max + folga), altura - m_base, m_topo
-    )
-
-    partes: list[str] = [
+    extras = [*(banda or ()), *([linha_referencia[0]] if linha_referencia else [])]
+    plano = _planejar(series, altura=altura, largura=largura, casas=casas, extras=extras)
+    partes = [
         f'<svg class="grafico" id="{esc(id_grafico)}" viewBox="0 0 {largura} {altura}" '
-        f'role="img" aria-label="{esc(titulo)}" preserveAspectRatio="xMidYMid meet">'
+        f'role="img" aria-label="{esc(titulo)}" preserveAspectRatio="xMidYMid meet">',
+        *_fundo(plano, banda, linha_referencia, casas),
+        *_rotulos_x(plano, rotulo_x),
     ]
-
-    if banda:
-        # Clampada à área de plotagem: uma faixa que transborda para baixo do
-        # eixo sugere que a banda continua fora do gráfico.
-        topo_banda = max(min(py(banda[1]), altura - m_base), m_topo)
-        base_banda = max(min(py(banda[0]), altura - m_base), m_topo)
-        partes.append(
-            f'<rect x="{m_esq}" y="{topo_banda:.1f}" width="{largura - m_dir - m_esq}" '
-            f'height="{abs(base_banda - topo_banda):.1f}" fill="var(--banda)"/>'
-        )
-
-    for marca in marcas:
-        y = py(marca)
-        partes.append(
-            f'<line x1="{m_esq}" y1="{y:.1f}" x2="{largura - m_dir}" y2="{y:.1f}" '
-            f'stroke="var(--grade)" stroke-width="1"/>'
-        )
-        partes.append(
-            f'<text x="{m_esq - 8}" y="{y + 3.5:.1f}" text-anchor="end" '
-            f'class="eixo">{esc(num(marca, casas))}</text>'
-        )
-
-    if linha_referencia:
-        valor, rotulo = linha_referencia
-        y = py(valor)
-        partes.append(
-            f'<line x1="{m_esq}" y1="{y:.1f}" x2="{largura - m_dir}" y2="{y:.1f}" '
-            f'stroke="var(--texto-3)" stroke-width="1.5" stroke-dasharray="5 4"/>'
-        )
-        partes.append(
-            f'<text x="{largura - m_dir + 6}" y="{y + 3.5:.1f}" class="eixo-ref">'
-            f"{esc(rotulo)}</text>"
-        )
-
-    passo_rotulo = max(1, len(eixo_x) // 8)
-    for i, chave in enumerate(eixo_x):
-        if i % passo_rotulo and i != len(eixo_x) - 1:
-            continue
-        ancora = "middle"
-        if i == 0:
-            ancora = "start"
-        elif i == len(eixo_x) - 1:
-            ancora = "end"
-        partes.append(
-            f'<text x="{px(i):.1f}" y="{altura - m_base + 18}" text-anchor="{ancora}" '
-            f'class="eixo">{esc(rotulo_x(chave))}</text>'
-        )
-
     for serie in series:
-        pontos = sorted(serie.pontos, key=lambda p: p[0])
-        if not pontos:
-            continue
-        caminho = " ".join(
-            f"{'M' if i == 0 else 'L'}{px(posicao[r]):.1f},{py(v):.1f}"
-            for i, (r, v) in enumerate(pontos)
-        )
-        partes.append(
-            f'<path d="{caminho}" fill="none" stroke="{serie.cor}" stroke-width="2" '
-            f'stroke-linejoin="round" stroke-linecap="round"/>'
-        )
-        rotulo_final, valor_final = pontos[-1]
-        cx, cy = px(posicao[rotulo_final]), py(valor_final)
-        partes.append(
-            f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="4" fill="{serie.cor}" '
-            f'stroke="var(--surface)" stroke-width="2"/>'
-        )
-        partes.append(
-            f'<text x="{cx + 10:.1f}" y="{cy + 4:.1f}" class="rotulo-serie" '
-            f'fill="{serie.cor}">{esc(serie.nome)} {esc(num(valor_final, casas))}</text>'
-        )
-
-    # Faixas invisíveis de captura para o crosshair — alvo maior que a marca.
-    dados_hover: list[dict[str, object]] = []
-    for chave in eixo_x:
-        itens = []
-        for serie in series:
-            valor = dict(serie.pontos).get(chave)
-            if valor is not None:
-                itens.append(f"{serie.nome}{ESPACO_FINO}{num(valor, casas)}{unidade}")
-        dados_hover.append({"t": rotulo_x(chave), "i": itens})
-
-    largura_faixa = (largura - m_dir - m_esq) / max(len(eixo_x), 1)
-    partes.append(
-        f'<g class="captura" data-pontos="{esc(json.dumps(dados_hover, ensure_ascii=False))}">'
-    )
-    partes.append(
-        f'<line class="crosshair" x1="0" y1="{m_topo}" x2="0" y2="{altura - m_base}" '
-        f'stroke="var(--texto-3)" stroke-width="1" opacity="0"/>'
-    )
-    for i in range(len(eixo_x)):
-        partes.append(
-            f'<rect x="{px(i) - largura_faixa / 2:.1f}" y="{m_topo}" '
-            f'width="{largura_faixa:.1f}" height="{altura - m_base - m_topo}" '
-            f'fill="transparent" data-i="{i}" data-x="{px(i):.1f}"/>'
-        )
-    partes.append("</g></svg>")
+        partes += _linha(plano, serie, casas)
+    partes += _captura(plano, series, casas=casas, unidade=unidade, rotulo_x=rotulo_x)
+    partes.append("</svg>")
 
     legenda = "".join(
         f'<span class="item-legenda"><i style="background:{s.cor}"></i>{esc(s.nome)}</span>'
         for s in series
     )
-
-    return (
-        f'<figure class="figura">'
-        f"<figcaption><h3>{esc(titulo)}</h3>"
-        f"{f'<p>{esc(subtitulo)}</p>' if subtitulo else ''}</figcaption>"
-        f'<div class="legenda">{legenda}</div>'
-        f'<div class="area-grafico" role="region" tabindex="0" '
-        f'aria-label="Gráfico: {esc(titulo)}">{"".join(partes)}'
-        f'<div class="tooltip" hidden></div></div>'
-        f"</figure>"
-    )
+    return _figura(titulo, subtitulo, legenda, "".join(partes))
 
 
 # ── Barras divergentes ────────────────────────────────────────────────────────
@@ -472,16 +537,7 @@ def grafico_barras_divergente(
         "revisado para baixo</span>"
     )
 
-    return (
-        f'<figure class="figura">'
-        f"<figcaption><h3>{esc(titulo)}</h3>"
-        f"{f'<p>{esc(subtitulo)}</p>' if subtitulo else ''}</figcaption>"
-        f'<div class="legenda">{legenda}</div>'
-        f'<div class="area-grafico" role="region" tabindex="0" '
-        f'aria-label="Gráfico: {esc(titulo)}">{"".join(partes)}'
-        f'<div class="tooltip" hidden></div></div>'
-        f"</figure>"
-    )
+    return _figura(titulo, subtitulo, legenda, "".join(partes))
 
 
 # ── Cartões ───────────────────────────────────────────────────────────────────
