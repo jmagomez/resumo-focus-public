@@ -91,3 +91,11 @@ def test_levanta_quando_nada_e_encontrado(tmp_path):
     with patch("focus.pdf.requests.get", return_value=_resposta(404)):
         with pytest.raises(FocusIndisponivelError, match="não encontrado"):
             baixar(tmp_path, inicio=date(2026, 9, 7))
+
+
+def test_o_pdf_e_a_api_se_identificam_igual():
+    """Nada que imite navegador: o BCB entrega o PDF ao nome do projeto (medido em 02/01/2027)."""
+    from focus import api, pdf
+
+    assert pdf._HEADERS["User-Agent"] == api._HEADERS["User-Agent"]
+    assert "Mozilla" not in pdf._HEADERS["User-Agent"]

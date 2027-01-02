@@ -28,10 +28,7 @@ URL_BCB = "https://www.bcb.gov.br/content/focus/focus/R{}.pdf"
 MAX_LOOKBACK = 8
 
 _HEADERS = {
-    "User-Agent": (
-        "Mozilla/5.0 (compatible; resumo-focus-public/2.0; "
-        "+https://github.com/jmagomez/resumo-focus-public)"
-    )
+    "User-Agent": "resumo-focus-public/2.0 (+https://github.com/jmagomez/resumo-focus-public)"
 }
 
 # Um PDF do Focus tem ~780 KB. Qualquer coisa muito menor é página de erro do
