@@ -68,7 +68,7 @@ Todo comando devolve código de saída diferente de zero quando o passo falha.
 ```bash
 pip install -r requirements-dev.txt
 
-pytest                 # 90 testes offline, ~0,6 s
+pytest                 # offline
 pytest -m network      # contrato contra a API real do BCB
 ruff check . && ruff format --check .
 ```
